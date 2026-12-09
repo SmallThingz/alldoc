@@ -78,11 +78,25 @@ def editor_lookups():
     return required
 
 
-def verify(files, dexdump, editor=False, *, reader_back=False):
+PDF_READER = 'Lorg/smallthingz/ui/alldoc/PdfReader;'
+PDF_PAGE = 'Landroid/graphics/pdf/PdfRenderer$Page;'
+
+
+def verify(files, dexdump, editor=False, *, reader_back=False, pdf=False, pdf_page=False):
     needed = {(RECEIVER + c, n, d): NATIVE if c == ';' and n in NATIVES else 0
               for c, members in MEMBERS.items() for n, d in members.items()}
     if editor:
         needed.update(editor_lookups())
+    if pdf or pdf_page:
+        needed.update({
+            (PDF_READER, 'open', '(I[I)' + PDF_READER): STATIC,
+            (PDF_READER, 'pageCount', '()I'): 0,
+            (PDF_READER, 'openPage', '(I)' + PDF_PAGE): 0,
+            (PDF_READER, 'closePage', '()V'): 0,
+            (PDF_READER, 'close', '()V'): 0,
+        })
+    if pdf_page:
+        needed[PDF_READER, 'draw', '(' + PDF_PAGE + 'IIFFFF)Landroid/graphics/Bitmap;'] = 0
     interfaces = set()
     if reader_back:
         for owner in BACK_INTERFACES:
@@ -135,8 +149,11 @@ if __name__ == '__main__':
     parser.add_argument('--dexdump', default='dexdump')
     parser.add_argument('--editor', action='store_true', help='include editor creation, observation, mount, leave, Back and descriptor JNI lookups')
     parser.add_argument('--reader-back', action='store_true', help='include API 33 and 34+ native Reader Back callbacks')
+    parser.add_argument('--pdf', choices=('metadata', 'page'), help='check the selected SDK reader JNI, including draw for page mode')
     args = parser.parse_args()
     try:
-        print(f'{verify(args.dex, args.dexdump, args.editor, reader_back=args.reader_back)} JNI members resolved (DEX only).')
+        count = verify(args.dex, args.dexdump, args.editor, reader_back=args.reader_back,
+                       pdf=bool(args.pdf), pdf_page=args.pdf == 'page')
+        print(f'{count} JNI members resolved (DEX only).')
     except (OSError, ValueError) as error:
         parser.exit(1, f'receiver ABI check failed: {error}\n')

@@ -15,12 +15,19 @@ ABI = 'arm64-v8a'
 WORKERS = ('liballrender.so', 'liballrun.so')
 
 
-def native_payload(package, app_link, renderer, *, app_revision=None, renderer_sources_sha256=None):
+PAGE_MARKER = b'\0alldoc.capability.pdf-page.v1\0'
+
+
+def native_payload(package, app_link, renderer, *, app_revision=None, renderer_sources_sha256=None,
+                   require_pdf_page=False):
     if not isinstance(app_link, dict) or not isinstance(renderer, dict):
         raise ValueError('expected JSON build receipts')
     if (app_link.get('abi') != ABI or app_link.get('schema') != 1
             or not isinstance(app_link.get('features'), list) or 'managed-document-editor' not in app_link['features']):
         raise ValueError('expected a managed arm64 app link')
+    features = app_link['features']
+    if require_pdf_page and not {'external-document-picker', 'external-pdf-reader', 'external-pdf-page'}.issubset(features):
+        raise ValueError('selected native link does not include PDF page rendering')
     if (renderer.get('abi') != ABI or renderer.get('schema_version') not in (3, 4)
             or renderer.get('producer') != 'normal' or renderer.get('diagnostic_enabled') is not False
             or renderer.get('requested_features') != []):
@@ -52,7 +59,19 @@ def native_payload(package, app_link, renderer, *, app_revision=None, renderer_s
                 or not re.fullmatch('[0-9a-f]{64}', identity.get('sha256', ''))):
             raise ValueError(f'invalid size or receipt for {item.filename}')
         with package.open(item) as stream:
-            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+            if require_pdf_page and item.filename == f'lib/{ABI}/liballdoc_app.so':
+                digest_state, carry, found = hashlib.sha256(), b'', False
+                while chunk := stream.read(65536):
+                    digest_state.update(chunk)
+                    if not found:
+                        window = carry + chunk
+                        found = PAGE_MARKER in window
+                        carry = window[-(len(PAGE_MARKER) - 1):]
+                if not found:
+                    raise ValueError('packaged app lacks its PDF page capability marker')
+                digest = digest_state.hexdigest()
+            else:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         if digest != identity['sha256']:
             raise ValueError(f'packaged bytes differ for {item.filename}')
 
@@ -77,6 +96,7 @@ def main():
     parser.add_argument('--renderer-receipt', type=Path, required=True)
     parser.add_argument('--app-revision', help='full Git SHA selected for the native app (alldocAppRevision)')
     parser.add_argument('--renderer-sources-sha256', help='digest of the independently prepared renderer source map')
+    parser.add_argument('--require-pdf-page', action='store_true', help='require native raster pages for the rendered-page fixture (not just PDF metadata)')
     parser.add_argument('--aapt2', default='aapt2')
     parser.add_argument('--dexdump', default='dexdump')
     args = parser.parse_args()
@@ -84,11 +104,14 @@ def main():
         before = args.apk.stat()
         with zipfile.ZipFile(args.apk) as package:
             check_dex_entries(package)
-            native_payload(package, json.loads(args.app_link.read_bytes()),
+            app_link = json.loads(args.app_link.read_bytes())
+            native_payload(package, app_link,
                            json.loads(args.renderer_receipt.read_bytes()), app_revision=args.app_revision,
-                           renderer_sources_sha256=args.renderer_sources_sha256)
+                           renderer_sources_sha256=args.renderer_sources_sha256, require_pdf_page=args.require_pdf_page)
         verify_resources(args.apk, args.aapt2)
-        count = check_receiver_dex.verify([args.apk], args.dexdump, editor=True, reader_back=True)
+        features = app_link['features']
+        count = check_receiver_dex.verify([args.apk], args.dexdump, editor=True, reader_back=True,
+                                          pdf='external-pdf-reader' in features, pdf_page='external-pdf-page' in features)
         after = args.apk.stat()
         if ((before.st_dev, before.st_ino, before.st_size, before.st_ctime_ns)
                 != (after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns)):

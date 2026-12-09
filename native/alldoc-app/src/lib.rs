@@ -921,6 +921,13 @@ pub static ALLDOC_SAF_PACKAGING: [u8; b"\0alldoc.require.saf-document.v1\0".len(
 pub static ALLDOC_PDF_READER_CAPABILITY: [u8; b"\0alldoc.capability.pdf-reader.v1\0".len()] =
     *b"\0alldoc.capability.pdf-reader.v1\0";
 
+// A metadata-only reader cannot run bitmap paging, even at the same app revision.
+#[cfg(all(target_os = "android", feature = "external-pdf-page"))]
+#[used]
+#[unsafe(no_mangle)]
+pub static ALLDOC_PDF_PAGE_CAPABILITY: [u8; b"\0alldoc.capability.pdf-page.v1\0".len()] =
+    *b"\0alldoc.capability.pdf-page.v1\0";
+
 // Packaging must never silently activate the owned bridge without its Kotlin/producer inputs.
 #[cfg(all(target_os = "android", feature = "external-pdf-owned-input"))]
 #[used]

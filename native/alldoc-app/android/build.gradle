@@ -253,6 +253,7 @@ final class AppLinkInput {
             Set expectedMarkers = [] as Set
             if ('external-document-picker' in features) expectedMarkers.add('saf')
             if ('external-pdf-reader' in features) expectedMarkers.add('pdf')
+            if ('external-pdf-page' in features) expectedMarkers.add('pdfPage')
             if (managed) expectedMarkers.add('resumedDocument')
             require(markers == expectedMarkers, 'library capability markers do not match profile')
             def selection = managed ? managedInputs(link, prepared, config, receipt, preparation, upstream) : [:]
@@ -359,6 +360,7 @@ final class StockAdapterInputs {
         def markers = [
             saf: '\u0000alldoc.require.saf-document.v1\u0000',
             pdf: '\u0000alldoc.capability.pdf-reader.v1\u0000',
+            pdfPage: '\u0000alldoc.capability.pdf-page.v1\u0000',
             resumedDocument: '\u0000alldoc.require.document-activity.resumed.v1\u0000',
             ownedPdf: '\u0000alldoc.require.owned-pdf-input.v1\u0000'
         ]

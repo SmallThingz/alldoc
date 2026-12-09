@@ -712,6 +712,12 @@ impl Live {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "external-pdf-page")]
+    fn next_page(flow: &Flow) -> native_ui::dsl::ActionId {
+        let Ok(Live { phase: Phase::Pdf(_, page), .. }) = &flow.0 else { panic!("expected PDF") };
+        page.pager_actions()[1]
+    }
+
     fn dispatched(owner: &mut PlatformOwner) -> Ticket {
         let uri = ContentUri::parse("content://test/document/id").unwrap();
         let effect = owner.request(Command::OpenRead(uri)).unwrap();
@@ -777,7 +783,7 @@ mod tests {
         assert_eq!((r.document, r.page, r.ticket.page()), (current, 0, 0));
         assert_eq!(r.plan(PageMetrics::new(600, 800).unwrap()).unwrap().width, 450);
         let reader = flow.back_owner().expect("the internal PDF now owns Back");
-        assert!(flow.navigate(native_ui::dsl::ActionId(0x2503)));
+        assert!(flow.navigate(next_page(&flow)));
         assert_eq!(flow.back_owner(), Some(reader), "paging must not replace the reader visit");
 
         assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
@@ -830,7 +836,7 @@ mod tests {
         assert_eq!(c.document, ticket);
         // Navigate while C owns the slot; its terminal reply makes page 2
         // eligible, without yet pumping the next viewport request.
-        assert!(flow.navigate(ActionId(0x2503)));
+        assert!(flow.navigate(next_page(&flow)));
         *mailbox.lock().unwrap() = Some(Reply::Rendered(c, Err("Obsolete.")));
         assert!(matches!(flow.ready(), Progress::Changed));
         assert!(!flow.navigate(current));
@@ -930,7 +936,7 @@ mod tests {
         let mut page = PdfPage::new(current, RenderScope { document: 1, lease: 1, generation: 0 }, 3).unwrap();
         page.set_viewport(480, 960, 1.0);
         let _pending = page.take_request().unwrap();
-        assert!(page.navigate(native_ui::dsl::ActionId(0x2503)));
+        assert!(page.navigate(page.pager_actions()[1]));
         let mut flow = Flow(Ok(Live {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: Default::default(),
@@ -1096,7 +1102,7 @@ mod tests {
         let mut owner = PlatformOwner::new().unwrap();
         let document = dispatched(&mut owner);
         let mut page = PdfPage::new(document, RenderScope { document: 1, lease: 1, generation: 0 }, 3).unwrap();
-        assert!(page.navigate(ActionId(0x2503))); // Middle page: both stock buttons are enabled.
+        assert!(page.navigate(page.pager_actions()[1])); // Middle page: both stock buttons are enabled.
         let mailbox = Arc::new(Mutex::new(None));
         let (work, jobs) = sync_channel(1);
         let mut flow = Flow(Ok(Live { zoom: Default::default(),

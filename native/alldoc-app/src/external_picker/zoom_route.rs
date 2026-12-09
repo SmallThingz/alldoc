@@ -320,7 +320,7 @@ mod tests {
         assert_eq!(declared.offset(fit), Some(1));
         route.offered.set(Some(declared)); // Declaration/owner control, not a native submission.
         assert_eq!(route.activate(&page, fit), Some(true));
-        let previous = ActionId(0x2502);
+        let previous = page.pager_actions()[0];
         assert_eq!(route.activate(&page, previous), Some(false)); // Still awaiting ordinary Fit.
         route.confirm_fit_submit(); // Exercise the reducer after its normal Fit-ack boundary.
         assert_eq!(route.activate(&page, previous), None);

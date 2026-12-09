@@ -24,7 +24,7 @@ const OFFICE_GUIDE: &[u8] =
 const FILE_NAME: &str = "office-guide.rtf";
 const PREVIOUS: ActionId = ActionId(0x2500);
 const NEXT: ActionId = ActionId(0x2501);
-// 0x2502–0x2503 are the review PDF pager.
+// 0x2502–0x2503 remain reserved for disabled PDF paging controls.
 const PREVIOUS_SHEET: ActionId = ActionId(0x2504);
 const NEXT_SHEET: ActionId = ActionId(0x2505);
 const SCOPE: &str = "Office guide (bundled RTF)\nText only; not original layout.";

@@ -63,6 +63,28 @@ class ManagedPackageTests(unittest.TestCase):
             with self.subTest(reason=reason), archive(members) as package, self.assertRaisesRegex(ValueError, reason):
                 native_payload(package, app, renderer)
 
+    def test_rendered_page_profile_requires_both_receipt_and_packaged_marker(self):
+        from check_managed_package import ABI, PAGE_MARKER, WORKERS
+        def identity(data):
+            return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        workers = {name: name.encode() for name in WORKERS}
+        renderer = dict(abi=ABI, schema_version=4, producer='normal', diagnostic_enabled=False,
+                        requested_features=[], binaries={k: identity(v) for k, v in workers.items()})
+        metadata = ['managed-document-editor', 'external-document-picker', 'external-pdf-reader']
+        raster = metadata + ['external-pdf-page']
+        for features, marker, reason in [(metadata, b'', 'native link'), (metadata, PAGE_MARKER, 'native link'),
+                                         (raster, PAGE_MARKER[:-1], 'capability marker'), (raster, PAGE_MARKER, None)]:
+            binary = bytes(65530) + marker  # marker crosses the verifier's block boundary
+            link = dict(schema=1, abi=ABI, features=features, binary=identity(binary))
+            with self.subTest(features=features, marker=marker), archive(
+                    [('lib/' + ABI + '/' + k, v) for k, v in dict(workers, **{'liballdoc_app.so': binary}).items()]) as z:
+                native_payload(z, link, renderer)  # older receipts remain inspectable
+                if reason:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        native_payload(z, link, renderer, require_pdf_page=True)
+                else:
+                    native_payload(z, link, renderer, require_pdf_page=True)
+
     def test_dex_sequence(self):
         for names, valid in [(['classes.dex', 'assets/lesson.dex'], True),
                              (['classes2.dex', 'classes.dex'], True), ([], False),

@@ -507,7 +507,7 @@ public final class LibraryPagingInstrumentationTest {
         });
     }
 
-    private static View documentRow(View root, String caption, String name) {
+    static View documentRow(View root, String caption, String name) {
         return unique(root, View.class, view -> {
             if (name != null && !TextUtils.equals(name, view.getContentDescription())) return false;
             TextView title = documentTitle(view);

@@ -15,17 +15,16 @@ use smallthingz_native_ui::alldoc::{
 // lease, each validated by Components. Android/GPU lifetimes are not an RSS cap.
 const LIVE_BITMAP_BYTES: u64 = 2 * RasterSize::MAX_RETAINED_ARGB_BYTES;
 
-const PREVIOUS: ActionId = ActionId(0x2502);
-const NEXT: ActionId = ActionId(0x2503);
-// Above the open-failure and PDF disclosure ranges. IDs retire process-wide:
-// a queued action for an old failure must not authorize a later render.
+// A pager belongs to the admitted document, not just to the current button label.
+// Retries and pager pairs share one non-recycling range, distinct from Home and zoom.
 use std::sync::atomic::{AtomicU32, Ordering};
-const RETRY_IDS: std::ops::Range<u32> = 0x0300_0000..0x0400_0000;
-static NEXT_RETRY: AtomicU32 = AtomicU32::new(RETRY_IDS.start);
+const PDF_ACTIONS: std::ops::Range<u32> = 0x0300_0000..0x0400_0000;
+static NEXT_ACTION: AtomicU32 = AtomicU32::new(PDF_ACTIONS.start);
+const DISABLED_PAGER: u32 = 0x2502;
 
-fn reserve_retry(next: &AtomicU32) -> Option<ActionId> {
+fn reserve_actions(next: &AtomicU32, count: u32) -> Option<ActionId> {
     next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id|
-        RETRY_IDS.contains(&id).then(|| id + 1)).ok().map(ActionId)
+        id.checked_add(count).filter(|end| *end <= PDF_ACTIONS.end)).ok().map(ActionId)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,6 +117,7 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
     document: Ticket,
     pub(super) home_back: Option<std::num::NonZeroU32>,
     count: u32,
+    pager_base: u32,
     target: u32,
     generation: u64,
     appearance: Option<PdfPaperInk>,
@@ -133,7 +133,9 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
 impl<I> PdfPage<I> {
     pub(super) fn new(document: Ticket, scope: RenderScope, page_count: u32) -> Option<Self> {
         (1..=i32::MAX as u32).contains(&page_count).then(|| Self {
-            document, home_back: None, count: page_count, target: 0, generation: 0, appearance: None, document_appearance: None,
+            document, home_back: None, count: page_count,
+            pager_base: if page_count > 1 { reserve_actions(&NEXT_ACTION, 2).map_or(DISABLED_PAGER, |id| id.0) } else { DISABLED_PAGER },
+            target: 0, generation: 0, appearance: None, document_appearance: None,
             layout: ReaderLayout::new(0, 0, 1.0),
             rasters: ReaderRasters::open(scope, 0), load: Load::Needed, shown: None, neighbor: None,
         })
@@ -222,10 +224,16 @@ impl<I> PdfPage<I> {
     #[cfg(feature = "external-pdf-zoom")]
     pub(super) fn release_zoom_neighbor(&mut self) { self.drop_neighbor(); }
 
+    pub(super) fn pager_actions(&self) -> [ActionId; 2] {
+        [ActionId(self.pager_base), ActionId(self.pager_base + 1)]
+    }
+
     fn destination(&self, action: ActionId) -> Option<u32> {
+        if self.pager_base == DISABLED_PAGER { return None; }
+        let [previous, next] = self.pager_actions();
         match action {
-            PREVIOUS => self.target.checked_sub(1),
-            NEXT if self.target + 1 < self.count => Some(self.target + 1),
+            id if id == previous => self.target.checked_sub(1),
+            id if id == next && self.target + 1 < self.count => Some(self.target + 1),
             _ => None,
         }
     }
@@ -333,7 +341,7 @@ impl<I> PdfPage<I> {
         let prepared = match result {
             Ok(base) => base,
             Err((_, reason)) => {
-                self.load = Load::Failed(reason, reserve_retry(&NEXT_RETRY));
+                self.load = Load::Failed(reason, reserve_actions(&NEXT_ACTION, 1));
                 return Completion::Failed;
             }
         };
@@ -393,13 +401,14 @@ impl<I> PdfPage<I> {
             Load::Pending(r) if self.wanted(r) => format!("Loading page {page}…"),
             _ => format!("Waiting for page {page}."),
         };
+        let [previous_id, next_id] = self.pager_actions();
         let pager = |label, action: ActionId| ReaderAction {
             label, action: action.0, enabled: self.destination(action).is_some(),
         };
         let text = ReaderText { scope: &scope, status: &status, body: "" };
         let actions = ReaderActions {
             back: ReaderAction { label: "Back", action: back.0, enabled: true },
-            paging: Some(ReaderPaging { previous: pager("Previous", PREVIOUS), next: pager("Next", NEXT) }),
+            paging: Some(ReaderPaging { previous: pager("Previous", previous_id), next: pager("Next", next_id) }),
         };
         if self.is_failed() {
             let size = ErrorSizing::new(density, font_scale);
@@ -412,8 +421,8 @@ impl<I> PdfPage<I> {
                         let [back, title, notice, _, previous, next] = *children else { return false; };
                         size.fits_back(back.bounds) && size.fits_text(title.bounds, &scope)
                             && size.fits_text(notice.bounds, &status)
-                            && (self.destination(PREVIOUS).is_none() || size.fits_action(previous.bounds))
-                            && (self.destination(NEXT).is_none() || size.fits_action(next.bounds))
+                            && (self.destination(previous_id).is_none() || size.fits_action(previous.bounds))
+                            && (self.destination(next_id).is_none() || size.fits_action(next.bounds))
                     });
             if !stock_fits {
                 return self.with_compact_error(bounds, size, &status, back, retry, submit);
@@ -443,9 +452,10 @@ impl<I> PdfPage<I> {
         // Keep declared order aligned to top-to-bottom, then left-to-right.
         // Actual native accessibility traversal remains host-owned.
         primary.sort_unstable_by_key(|node| node.as_ref().map(|node| (node.bounds.top, node.bounds.left)));
+        let [previous_id, next_id] = self.pager_actions();
         let pager = layout.pager.map(|[previous, next]| [
-            button(previous, "Previous", PREVIOUS, self.destination(PREVIOUS).is_some()),
-            button(next, "Next", NEXT, self.destination(NEXT).is_some()),
+            button(previous, "Previous", previous_id, self.destination(previous_id).is_some()),
+            button(next, "Next", next_id, self.destination(next_id).is_some()),
         ]);
         const EMPTY: IRect = IRect::new(0, 0, 0, 0);
         let mut nodes: [Node<'_>; 5] = std::array::from_fn(|_| ui!(frame(EMPTY, None) {}));
@@ -547,7 +557,7 @@ mod tests {
         let mut page = reader();
         page.set_appearance(ink(true));
         let first = install_adjacent(&mut page, 0, 1);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let second = install_adjacent(&mut page, 1, 2);
         page.set_appearance(ink(true));
         assert!(page.take_request().is_none());
@@ -614,7 +624,7 @@ mod tests {
         let mut page = reader();
         let a = page.take_request().unwrap();
         assert_eq!(page.finish_idle(Ok(office_base(a, 1))), Completion::Installed);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let b = page.take_request().unwrap();
         assert_eq!(page.finish_idle(Ok(office_base(b, 2))), Completion::Installed);
         assert!(page.neighbor.is_some());
@@ -628,7 +638,7 @@ mod tests {
         assert!(page.zoom_source().is_none());
         let a = page.take_request().unwrap();
         assert_eq!(page.finish_idle(Ok(office_base(a, 1))), Completion::Installed);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let b = page.take_request().unwrap();
         assert!(page.zoom_source().is_none());
         assert_eq!(page.finish_idle(Ok(office_base(b, 2))), Completion::Installed);
@@ -690,7 +700,7 @@ mod tests {
         let mut page = reader();
         let old = page.take_request().unwrap();
         assert_eq!(page.finish_idle(Ok(office_base(old, 11))), Completion::Installed);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let r = page.take_request().unwrap();
         let base = office_base(r, 22);
         let original = base.candidate;
@@ -738,7 +748,7 @@ mod tests {
         let mut page = reader();
         let a = page.take_request().unwrap();
         assert_eq!(page.finish_idle(Ok(office_base(a, 1))), Completion::Installed);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let b = page.take_request().unwrap();
         assert_eq!(page.finish_idle(Ok(office_base(b, 2))), Completion::Installed);
         for w in [1208, 1240, 1144] {
@@ -746,12 +756,12 @@ mod tests {
             assert!(page.take_request().is_none());
             assert_displayed(&page, b, 2);
         }
-        assert!(page.navigate(PREVIOUS));
+        assert!(page.navigate(page.pager_actions()[0]));
         let fresh_a = page.take_request().unwrap(); // evicted on the first resize
         assert_ne!(a.ticket, fresh_a.ticket);
         assert_eq!(page.finish_idle(Ok(office_base(fresh_a, 3))), Completion::Installed);
         assert!(page.neighbor.is_none()); // b was shown, not admitted in this generation
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let fresh_b = page.take_request().unwrap();
         assert_eq!((fresh_b.page, fresh_b.body), (b.page, b.body));
         assert_ne!(fresh_b.ticket, b.ticket);
@@ -783,7 +793,7 @@ mod tests {
         let mut page = reader();
         let first = page.take_request().unwrap();
         assert_eq!(page.finish_idle(Ok(prepared(first, 11))), Completion::Installed);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let next = page.take_request().unwrap();
         page.set_viewport(1144, 942, 2.0);
         assert!(page.preflight(candidate(next)).is_none());
@@ -814,7 +824,7 @@ mod tests {
         assert_eq!(page.finish_idle(Err((first, "Allocation failed."))), Completion::Failed);
         let action = page.retry_action().unwrap();
         assert!(!page.navigate(ActionId(0x2506))); // not authorized even while Failed
-        assert!(!page.navigate(PREVIOUS) && !page.navigate(NEXT));
+        assert!(!page.navigate(page.pager_actions()[0]) && !page.navigate(page.pager_actions()[1]));
         assert!(page.take_request().is_none());
         page.set_viewport(1144, 1092, 2.0);
         assert!(page.take_request().is_none());
@@ -863,9 +873,9 @@ mod tests {
         assert!(page.navigate(current));
         assert!(!page.navigate(current));
         let (_, retired) = fail(&mut page);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let (_, other) = fail(&mut page);
-        assert!(page.navigate(PREVIOUS));
+        assert!(page.navigate(page.pager_actions()[0]));
         let (back, returned) = fail(&mut page);
         assert_eq!(back.page, a.page);
         let mut replacement = reader_with_count::<u8>(1);
@@ -882,12 +892,30 @@ mod tests {
     }
 
     #[test]
+    fn pager_input_cannot_cross_pdf_visits() {
+        let mut old = reader();
+        let mut current = reader();
+        let [old_previous, old_next] = old.pager_actions();
+        let [previous, next] = current.pager_actions();
+        assert!(old.navigate(old_next));
+        assert!(!current.navigate(old_next));
+        assert_eq!(current.target, 0);
+        assert!(current.navigate(next));
+        assert!(!current.navigate(old_previous));
+        current.set_viewport(720, 1080, 1.0);
+        assert_eq!(current.pager_actions(), [previous, next]);
+        assert!(current.navigate(previous));
+        assert_eq!(current.target, 0);
+    }
+
+    #[test]
     fn retry_owner_exhaustion_does_not_wrap_or_rearm() {
-        let last = AtomicU32::new(RETRY_IDS.end - 1);
-        assert_eq!(reserve_retry(&last), Some(ActionId(RETRY_IDS.end - 1)));
-        assert_eq!(reserve_retry(&last), None);
-        assert_eq!(reserve_retry(&last), None);
-        assert_eq!(last.load(Ordering::Relaxed), RETRY_IDS.end);
+        let last = AtomicU32::new(PDF_ACTIONS.end - 1);
+        assert_eq!(reserve_actions(&last, 2), None); // the remaining retry ID is not lost
+        assert_eq!(reserve_actions(&last, 1), Some(ActionId(PDF_ACTIONS.end - 1)));
+        assert_eq!(reserve_actions(&last, 1), None);
+        assert_eq!(reserve_actions(&last, 1), None);
+        assert_eq!(last.load(Ordering::Relaxed), PDF_ACTIONS.end);
     }
 
     #[test]
@@ -905,7 +933,7 @@ mod tests {
         }
         let mut page = reader_with_count::<AndroidBitmap>(3);
         let back = ActionId(9);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let r = page.take_request().unwrap();
         fn retry_button(node: &Node<'_>) -> Option<ActionId> {
             match node.content {
@@ -923,7 +951,7 @@ mod tests {
             assert!(visible(node, "Could not load page 2: Render failed.", None));
             assert!(visible(node, "PDF", None));
             assert!(!visible(node, "PDF · Page 2 of 3", None));
-            for (label, id) in [("Back", back), ("Previous", PREVIOUS), ("Next", NEXT)] {
+            for (label, id) in [("Back", back), ("Previous", page.pager_actions()[0]), ("Next", page.pager_actions()[1])] {
                 assert!(visible(node, label, Some(id)));
             }
         });
@@ -954,7 +982,7 @@ mod tests {
             let mut page = reader();
             page.set_viewport(width, height, density);
             let shown = install_adjacent(&mut page, 0, 11);
-            assert!(page.navigate(NEXT));
+            assert!(page.navigate(page.pager_actions()[1]));
             let failed = page.take_request().unwrap();
             assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
             let failed_action = page.retry_action().unwrap();
@@ -1002,9 +1030,9 @@ mod tests {
         let mut page = reader();
         let first = page.take_request().unwrap();
         assert_eq!(page.finish_idle(Ok(prepared(first, 1))), Completion::Installed);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let obsolete = page.take_request().unwrap();
-        assert!(page.navigate(NEXT)); // The newest target survives the outstanding call.
+        assert!(page.navigate(page.pager_actions()[1])); // The newest target survives the outstanding call.
         page.set_viewport(0, 0, 1.0);
         assert_eq!(page.finish_idle(Err((obsolete, "obsolete"))), Completion::Stale);
         assert!(page.take_request().is_none());
@@ -1026,7 +1054,7 @@ mod tests {
         assert_eq!(page.finish_idle(Ok(prepared(current, 9))), Completion::Stale);
         assert_eq!(page.shown.as_ref().unwrap().image, 1);
         assert_eq!(page.finish_idle(Err((retry, "Still unavailable."))), Completion::Failed);
-        assert!(page.navigate(PREVIOUS));
+        assert!(page.navigate(page.pager_actions()[0]));
         assert_eq!(page.take_request().unwrap().page, 1);
     }
 
@@ -1049,10 +1077,10 @@ mod tests {
     fn adjacent_round_trip_dispatches_only_the_first_two_renders() {
         let mut page = reader();
         let one = install_adjacent(&mut page, 0, 31);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         assert_displayed(&page, one, 31);
         let two = install_adjacent(&mut page, 1, 92);
-        for (action, original, image) in [(PREVIOUS, one, 31), (NEXT, two, 92)] {
+        for (action, original, image) in [(page.pager_actions()[0], one, 31), (page.pager_actions()[1], two, 92)] {
             assert!(page.navigate(action));
             assert!(page.take_request().is_none());
             assert_displayed(&page, original, image);
@@ -1064,22 +1092,22 @@ mod tests {
         let mut page = reader();
         let first = install_adjacent(&mut page, 0, 31);
         assert_eq!(first.shown_ticket, None);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let second = install_adjacent(&mut page, 1, 92);
         assert_eq!(second.shown_ticket, Some(first.ticket));
-        assert!(page.navigate(PREVIOUS));
+        assert!(page.navigate(page.pager_actions()[0]));
         assert!(page.take_request().is_none());
         assert_eq!(page.shown_ticket(), Some(first.ticket));
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         assert!(page.take_request().is_none());
         assert_eq!(page.shown_ticket(), Some(second.ticket));
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let third = page.take_request().unwrap();
         assert_eq!(third.page, 2);
         assert_eq!(third.shown_ticket, Some(second.ticket));
         assert!(page.neighbor.is_none());
         assert_displayed(&page, second, 92);
-        assert!(page.navigate(PREVIOUS));
+        assert!(page.navigate(page.pager_actions()[0]));
         assert_eq!(page.finish_idle(Ok(prepared(third, 99))), Completion::Stale);
         assert!(page.take_request().is_none());
         assert_displayed(&page, second, 92);
@@ -1090,11 +1118,11 @@ mod tests {
         for resize_back in [false, true] {
             let mut page = reader();
             let old = install_adjacent(&mut page, 0, 11);
-            assert!(page.navigate(NEXT));
+            assert!(page.navigate(page.pager_actions()[1]));
             install_adjacent(&mut page, 1, 22);
             page.set_viewport(1144, 942, 2.0);
             if resize_back { page.set_viewport(1144, 1092, 2.0); }
-            assert!(page.navigate(PREVIOUS));
+            assert!(page.navigate(page.pager_actions()[0]));
             let new = install_adjacent(&mut page, 0, 33);
             assert_eq!(new.body == old.body, resize_back);
             assert_ne!(new.ticket, old.ticket);
@@ -1106,20 +1134,20 @@ mod tests {
     fn stale_adjacent_ack_neither_swaps_pixels_nor_releases_pending_render() {
         let mut page = reader();
         let one = install_adjacent(&mut page, 0, 11);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let two = install_adjacent(&mut page, 1, 22);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let three = page.take_request().unwrap();
         assert_eq!(three.page, 2);
         assert!(page.preflight(candidate(three)).is_some());
         // Miss for page three evicted the neighbor, not the visible page two.
-        assert!(page.navigate(PREVIOUS));
+        assert!(page.navigate(page.pager_actions()[0]));
         assert!(page.take_request().is_none());
         assert_eq!(page.finish_idle(Ok(prepared(three, 99))), Completion::Stale);
         assert!(page.take_request().is_none());
         assert_displayed(&page, two, 22);
         assert_eq!(page.rasters.base(one.page), None);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let current = page.take_request().unwrap();
         assert_eq!(current.page, three.page);
         assert_ne!(current.ticket, three.ticket);
@@ -1136,7 +1164,7 @@ mod tests {
     fn reopened_reader_never_inherits_either_adjacent_ticket() {
         let mut old = reader();
         let one = install_adjacent(&mut old, 0, 11);
-        assert!(old.navigate(NEXT));
+        assert!(old.navigate(old.pager_actions()[1]));
         let two = install_adjacent(&mut old, 1, 22);
         let document = reader().document;
         assert_ne!(document, one.document);
@@ -1152,7 +1180,7 @@ mod tests {
             assert_eq!(fresh.finish_idle(Ok(prepared(prior, 99))), Completion::Stale);
             assert_eq!(fresh.finish_idle(Ok(prepared(r, 44))), Completion::Installed);
             assert_displayed(&fresh, r, 44);
-            if prior == one { assert!(fresh.navigate(NEXT)); }
+            if prior == one { assert!(fresh.navigate(fresh.pager_actions()[1])); }
         }
     }
 
@@ -1160,15 +1188,15 @@ mod tests {
     fn backing_out_of_transient_failure_keeps_original_pixels_and_ticket() {
         let mut page = reader();
         let one = install_adjacent(&mut page, 0, 61);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let failed = page.take_request().unwrap();
         assert_eq!(failed.page, 1);
         assert_eq!(page.finish_idle(Err((failed, "transient"))), Completion::Failed);
         assert_displayed(&page, one, 61);
-        assert!(page.navigate(PREVIOUS));
+        assert!(page.navigate(page.pager_actions()[0]));
         assert!(page.take_request().is_none());
         assert_displayed(&page, one, 61);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let retry = install_adjacent(&mut page, 1, 62);
         assert_ne!(retry.ticket, failed.ticket);
     }
@@ -1182,7 +1210,7 @@ mod tests {
         let mut old = prepared(first, 7);
         old.candidate = old.candidate.plan.charge(limit).unwrap();
         assert_eq!(page.finish_idle(Ok(old)), Completion::Installed);
-        assert!(page.navigate(NEXT));
+        assert!(page.navigate(page.pager_actions()[1]));
         let next = page.take_request().unwrap();
         assert_eq!(next.shown_bytes, limit);
         assert!(next.fits_live(limit));
@@ -1212,12 +1240,12 @@ mod tests {
                 r
             };
             let a = install(&mut page, half, 1);
-            assert!(page.navigate(NEXT));
+            assert!(page.navigate(page.pager_actions()[1]));
             let b = install(&mut page, half + extra, 2);
             assert_eq!(page.neighbor.is_some(), extra == 0);
             assert_eq!(page.rasters.base(a.page).is_some(), extra == 0);
             assert_displayed(&page, b, 2);
-            assert!(page.navigate(NEXT));
+            assert!(page.navigate(page.pager_actions()[1]));
             let pending = page.take_request().unwrap();
             assert!(page.neighbor.is_none());
             assert_eq!(pending.shown_bytes, half + extra);

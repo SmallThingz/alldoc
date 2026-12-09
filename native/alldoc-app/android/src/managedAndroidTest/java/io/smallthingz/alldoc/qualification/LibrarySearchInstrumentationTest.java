@@ -96,14 +96,14 @@ public final class LibrarySearchInstrumentationTest {
             button(window, "Library", tab -> assertTrue(tab.performClick()));
             AtomicReference<Activity> original = new AtomicReference<>();
             window.onActivity(original::set);
-            button(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
             awaitOfficeGuidePage(window, 1, Color.rgb(31, 92, 117));
             button(window, "Next", b -> assertTrue(b.isEnabled() && b.performClick()));
             awaitOfficeGuidePage(window, 2, Color.rgb(143, 59, 41));
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             whenVisible(window, EditText.class, e -> e.hasWindowFocus()
                     && "Find documents".equals(e.getContentDescription()), e -> assertFalse(e.hasFocus()));
-            button(window, row, b -> assertTrue(b.isShown()));
+            documentRow(window, row, b -> assertTrue(b.isShown()));
             window.onActivity(a -> assertSame(original.get(), a));
         }
     }
@@ -163,14 +163,14 @@ public final class LibrarySearchInstrumentationTest {
             button(window, "Library", tab -> assertTrue(tab.performClick()));
             AtomicReference<Activity> original = new AtomicReference<>();
             window.onActivity(original::set);
-            button(window, label, row -> assertTrue(row.hasWindowFocus() && row.performClick()));
+            documentRow(window, label, row -> assertTrue(row.hasWindowFocus() && row.performClick()));
             whenVisible(window, android.widget.TextView.class, v -> v.hasWindowFocus() &&
                     "Missing ZIP end record".contentEquals(v.getText()), v ->
                     assertNull(find(v.getRootView(), EditText.class, e -> "Find documents".equals(e.getContentDescription()))));
             runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             whenVisible(window, EditText.class, e -> e.hasWindowFocus() && "Find documents".equals(e.getContentDescription()),
                     restored -> assertFalse(restored.hasFocus()));
-            button(window, label, row -> assertTrue(row.isShown()));
+            documentRow(window, label, row -> assertTrue(row.isShown()));
             window.onActivity(activity -> assertSame(original.get(), activity));
         }
     }
@@ -986,13 +986,22 @@ public final class LibrarySearchInstrumentationTest {
         whenVisible(window, Button.class, b -> name.contentEquals(b.getText()), check);
     }
 
+    private static void documentRow(ActivityScenario<Activity> window, String caption, Consumer<View> check) {
+        whenMounted(window, root -> LibraryPagingInstrumentationTest.documentRow(root, caption, null), check, "document row");
+    }
+
     private static <T extends View> void whenVisible(ActivityScenario<Activity> window, Class<T> type,
             Predicate<T> match, Consumer<T> check) {
+        whenMounted(window, root -> find(root, type, match), check, type.getSimpleName());
+    }
+
+    private static <T extends View> void whenMounted(ActivityScenario<Activity> window,
+            java.util.function.Function<View, T> lookup, Consumer<T> check, String description) {
         long end = SystemClock.uptimeMillis() + 5000;
         AtomicReference<T> found = new AtomicReference<>();
         do {
             window.onActivity(activity -> {
-                T view = find(activity.findViewById(android.R.id.content), type, match);
+                T view = lookup.apply(activity.findViewById(android.R.id.content));
                 if (view != null) {
                     check.accept(view);
                     found.set(view);
@@ -1001,7 +1010,7 @@ public final class LibrarySearchInstrumentationTest {
             if (found.get() != null) return;
             SystemClock.sleep(16);
         } while (SystemClock.uptimeMillis() < end);
-        throw new AssertionError("Timed out waiting for visible " + type.getSimpleName());
+        throw new AssertionError("Timed out waiting for visible " + description);
     }
 
     private static <T extends View> T find(View v, Class<T> type, Predicate<T> match) {

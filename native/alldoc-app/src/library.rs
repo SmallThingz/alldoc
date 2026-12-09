@@ -2630,6 +2630,46 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn native_filter_pair_preserves_saved_exclusions_and_the_search_visit() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.filter_status(FilterStatus::Loading);
+        let pending = draw(&home);
+        home.activate(&pending, control(&pending, "Filter documents"));
+        assert!(!home.menu_is(LibraryMenu::Filter));
+        let books = Category::Books.bit();
+        home.set_hidden_types(books);
+        home.filter_status(FilterStatus::Ready);
+        let loaded = draw(&home);
+        let editor = loaded.search.as_ref().unwrap().action;
+        home.activate_with_query(&loaded, control(&loaded, "Filter documents · 3/4"),
+            Some((editor, "annual report".into())));
+
+        // Each committed event is reduced and the retained Android tree is rebound.
+        // Both updates must apply to the latest mask, not to the one at menu opening.
+        let first = draw(&home);
+        let documents = CheckboxChange { action: control(&first, "Documents"), checked: false };
+        assert_eq!(home.commit_filter_change(&first, documents, None), Some(books | Category::Documents.bit()));
+        let second = draw(&home);
+        let slides = CheckboxChange { action: control(&second, "Presentations"), checked: false };
+        let paired = books | Category::Documents.bit() | Category::Presentations.bit();
+        assert_eq!(home.commit_filter_change(&second, slides, None), Some(paired));
+        let done = draw(&home);
+        assert_eq!(done.search.as_ref().unwrap().action, editor);
+        assert_eq!(home.library.text, "annual report");
+        home.activate(&done, control(&done, "Done with filters · 1/4"));
+        assert!(!home.menu_is(LibraryMenu::Filter));
+
+        let closed = draw(&home);
+        home.activate(&closed, control(&closed, "Filter documents · 1/4"));
+        let reopened = draw(&home);
+        assert_eq!(home.commit_filter_change(&reopened, CheckboxChange { checked: true, ..slides }, None), None);
+        assert_eq!(home.hidden, paired);
+        assert_eq!(reopened.search.as_ref().unwrap().action, editor);
+    }
+
     #[test]
     fn pending_search_keeps_current_filter_and_sort_commands() {
         for tab in [Tab::Library, Tab::Folders] {

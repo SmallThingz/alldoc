@@ -3,6 +3,7 @@ package io.smallthingz.alldoc.qualification;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.UiAutomation;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -29,9 +30,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
 import androidx.test.runner.lifecycle.Stage;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -86,12 +89,20 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    private static UiAutomation observingAutomation(Instrumentation runner) {
+        // The no-argument overload suppresses enabled services, including TalkBack.
+        UiAutomation observer = runner.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+        assertNotNull("could not connect the accessibility observer", observer);
+        return observer;
+    }
+
     /** The fixture owner names the installed system document picker. Never select or grant a document. */
     @Test public void cancelSystemPickerReturnsToTheSameLibraryWithoutAnError() {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         String picker = InstrumentationRegistry.getArguments().getString("alldocLibrary.systemPickerPackage");
         org.junit.Assume.assumeTrue("requires the arranged system picker", picker != null && !picker.isEmpty());
         assertNotEquals(runner.getTargetContext().getPackageName(), picker);
+        UiAutomation observer = observingAutomation(runner);
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", tab -> assertTrue(tab.performClick()));
             whenVisible(window, EditText.class, e -> e.hasWindowFocus()
@@ -102,7 +113,7 @@ public final class LibrarySearchInstrumentationTest {
             long deadline = SystemClock.uptimeMillis() + 5000;
             boolean inPicker = false;
             do {
-                AccessibilityNodeInfo root = runner.getUiAutomation().getRootInActiveWindow();
+                AccessibilityNodeInfo root = observer.getRootInActiveWindow();
                 if (root != null) {
                     try { inPicker = android.text.TextUtils.equals(picker, root.getPackageName()); }
                     finally { root.recycle(); }
@@ -1149,19 +1160,65 @@ public final class LibrarySearchInstrumentationTest {
         });
     }
 
+    private static final String MALFORMED_REASON = "Missing ZIP end record";
+
     private static android.widget.TextView assertPoliteOpenFailureReason(View root) {
-        String message = "Missing ZIP end record";
-        android.widget.TextView reason = find(root, android.widget.TextView.class, v -> message.contentEquals(v.getText()));
+        android.widget.TextView reason = find(root, android.widget.TextView.class, v -> MALFORMED_REASON.contentEquals(v.getText()));
         assertNotNull(reason);
         assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, reason.getAccessibilityLiveRegion());
         AccessibilityNodeInfo node = reason.createAccessibilityNodeInfo();
         try {
             assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, node.getLiveRegion());
-            assertEquals(message, String.valueOf(node.getText()));
+            assertEquals(MALFORMED_REASON, String.valueOf(node.getText()));
             assertTrue(node.isVisibleToUser());
             assertFalse(node.isClickable());
         } finally { node.recycle(); }
         return reason;
+    }
+
+    // Query the service-visible tree, not a node synthesized directly by a View. Never
+    // request accessibility focus or act on a node; the fixture owner checks speech separately.
+    private static boolean hasPoliteFailure(AccessibilityNodeInfo root, String pkg, int windowId) {
+        if (root == null || root.getWindowId() != windowId ||
+                !android.text.TextUtils.equals(pkg, root.getPackageName())) return false;
+        List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(MALFORMED_REASON);
+        try {
+            int visible = 0;
+            for (AccessibilityNodeInfo node : matches) {
+                if (!node.isVisibleToUser() || !android.text.TextUtils.equals(MALFORMED_REASON, node.getText())) continue;
+                if (node.getWindowId() != windowId || !android.text.TextUtils.equals(pkg, node.getPackageName())
+                        || !node.isImportantForAccessibility() || node.isClickable()
+                        || node.getLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_POLITE) return false;
+                visible++;
+            }
+            return visible == 1;
+        } finally {
+            for (AccessibilityNodeInfo node : matches) node.recycle();
+        }
+    }
+
+    private static void awaitServiceVisibleFailure(ActivityScenario<Activity> window) {
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        String pkg = runner.getTargetContext().getPackageName();
+        UiAutomation observer = observingAutomation(runner);
+        AtomicInteger windowId = new AtomicInteger(-1);
+        long deadline = SystemClock.uptimeMillis() + 5000;
+        do {
+            // An Activity launched before accessibility connected may not have a window id yet.
+            if (windowId.get() < 0) window.onActivity(a -> {
+                AccessibilityNodeInfo decor = a.getWindow().getDecorView().createAccessibilityNodeInfo();
+                try { windowId.set(decor.getWindowId()); }
+                finally { decor.recycle(); }
+            });
+            AccessibilityNodeInfo root = observer.getRootInActiveWindow();
+            try {
+                if (windowId.get() >= 0 && hasPoliteFailure(root, pkg, windowId.get())) return;
+            } finally {
+                if (root != null) root.recycle();
+            }
+            SystemClock.sleep(16);
+        } while (SystemClock.uptimeMillis() < deadline);
+        fail("expected one visible polite failure reason in the app's accessibility window");
     }
 
     /** Verify the arranged tall window without changing font scale, size, locale or provider state. */
@@ -1190,6 +1247,7 @@ public final class LibrarySearchInstrumentationTest {
                     assertTrue(label, b.isEnabled() && b.getGlobalVisibleRect(hit) && body.bottom <= hit.top && area.contains(hit));
                 }
             });
+            awaitServiceVisibleFailure(window);
             activateReaderButtonFromKeyboard(window, "Back to Home");
         });
     }
@@ -1253,7 +1311,7 @@ public final class LibrarySearchInstrumentationTest {
             window.onActivity(original::set);
             documentRow(window, label, row -> assertTrue(row.hasWindowFocus() && row.performClick()));
             whenVisible(window, android.widget.TextView.class, v -> v.hasWindowFocus() &&
-                    "Missing ZIP end record".contentEquals(v.getText()), v ->
+                    MALFORMED_REASON.contentEquals(v.getText()), v ->
                     assertNull(find(v.getRootView(), EditText.class, e -> "Find documents".equals(e.getContentDescription()))));
             leaveFailure.accept(window);
             whenVisible(window, EditText.class, e -> e.hasWindowFocus() && "Find documents".equals(e.getContentDescription()),

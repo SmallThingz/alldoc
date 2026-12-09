@@ -1149,6 +1149,21 @@ public final class LibrarySearchInstrumentationTest {
         });
     }
 
+    private static android.widget.TextView assertPoliteOpenFailureReason(View root) {
+        String message = "Missing ZIP end record";
+        android.widget.TextView reason = find(root, android.widget.TextView.class, v -> message.contentEquals(v.getText()));
+        assertNotNull(reason);
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, reason.getAccessibilityLiveRegion());
+        AccessibilityNodeInfo node = reason.createAccessibilityNodeInfo();
+        try {
+            assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, node.getLiveRegion());
+            assertEquals(message, String.valueOf(node.getText()));
+            assertTrue(node.isVisibleToUser());
+            assertFalse(node.isClickable());
+        } finally { node.recycle(); }
+        return reason;
+    }
+
     /** Verify the arranged tall window without changing font scale, size, locale or provider state. */
     @Test public void roomyOpenFailureShowsTitleReasonAndKeyboardBack() {
         org.junit.Assume.assumeTrue("requires the arranged tall open-failure window",
@@ -1157,9 +1172,8 @@ public final class LibrarySearchInstrumentationTest {
             String heading = "Couldn’t open document";
             whenVisible(window, android.widget.TextView.class, v -> v.hasWindowFocus() && heading.contentEquals(v.getText()), title -> {
                 View root = title.getRootView();
-                android.widget.TextView reason = find(root, android.widget.TextView.class,
-                        v -> "Missing ZIP end record".contentEquals(v.getText()));
-                assertNotNull(reason);
+                android.widget.TextView reason = assertPoliteOpenFailureReason(root);
+                assertEquals(View.ACCESSIBILITY_LIVE_REGION_NONE, title.getAccessibilityLiveRegion());
                 AccessibilityNodeInfo node = title.createAccessibilityNodeInfo();
                 try {
                     assertEquals(heading, String.valueOf(node.getText()));
@@ -1172,6 +1186,7 @@ public final class LibrarySearchInstrumentationTest {
                     Button b = find(root, Button.class, v -> label.contentEquals(v.getText()));
                     Rect hit = new Rect();
                     assertNotNull(b);
+                    assertEquals(label, View.ACCESSIBILITY_LIVE_REGION_NONE, b.getAccessibilityLiveRegion());
                     assertTrue(label, b.isEnabled() && b.getGlobalVisibleRect(hit) && body.bottom <= hit.top && area.contains(hit));
                 }
             });
@@ -1189,7 +1204,12 @@ public final class LibrarySearchInstrumentationTest {
                     v -> v.hasWindowFocus() && heading.contentEquals(v.getText()), v -> assertTrue(v.isShown()));
             tabToReaderButton(window, back);
             AtomicReference<Button> focused = new AtomicReference<>();
-            button(window, back, b -> { assertTrue(b.hasFocus()); focused.set(b); });
+            AtomicReference<android.widget.TextView> reason = new AtomicReference<>();
+            button(window, back, b -> {
+                assertTrue(b.hasFocus());
+                focused.set(b);
+                reason.set(assertPoliteOpenFailureReason(b.getRootView()));
+            });
             int[] prior = new int[3];
             window.onActivity(a -> {
                 android.view.Window w = a.getWindow();
@@ -1204,6 +1224,7 @@ public final class LibrarySearchInstrumentationTest {
                         && b.getRootView().getHeight() < prior[2]
                         && find(b.getRootView(), android.widget.TextView.class, v -> heading.contentEquals(v.getText())) == null, b -> {
                     assertSame("compact layout replaced the focused Back", focused.get(), b);
+                    assertSame(reason.get(), assertPoliteOpenFailureReason(b.getRootView()));
                     assertSame(b, b.getRootView().findFocus());
                     AccessibilityNodeInfo node = b.createAccessibilityNodeInfo();
                     try { assertTrue(node.isVisibleToUser() && node.isEnabled() && node.isFocused()); }
@@ -1214,6 +1235,7 @@ public final class LibrarySearchInstrumentationTest {
                     && v.getRootView().getHeight() == prior[2], title -> {
                 Button b = find(title.getRootView(), Button.class, v -> back.contentEquals(v.getText()));
                 assertSame("restoring the title replaced the focused Back", focused.get(), b);
+                assertSame(reason.get(), assertPoliteOpenFailureReason(b.getRootView()));
                 assertSame(b, title.getRootView().findFocus());
             });
             // Do not tab to Back again: Enter must activate uninterrupted focus.

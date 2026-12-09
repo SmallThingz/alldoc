@@ -96,7 +96,13 @@ impl OpenFailure {
         let heading = ui!(text(local(title), None, TITLE));
         let choose_button = button(pick, PICK, offer.filter(|_| layout.choose.is_some()));
         let home_button = button(home, HOME, back.filter(|_| layout.home.is_some()));
-        let children = [slot(title, &heading), ui!(text(layout.reason, None, self.message)),
+        // Only the terminal reason is live. Reflow must not announce the title or move focus.
+        #[cfg(feature = "managed-document-editor")]
+        let reason = Node { bounds: layout.reason, background: None,
+            content: Content::AndroidPoliteStatus { text: self.message } };
+        #[cfg(not(feature = "managed-document-editor"))]
+        let reason = ui!(text(layout.reason, None, self.message));
+        let children = [slot(title, &heading), reason,
             slot(pick, &choose_button), slot(home, &home_button)];
         submit(&ui!(frame(bounds, None, &children)))
     }
@@ -111,6 +117,17 @@ mod tests {
     use smallthingz_native_ui::alldoc::ReaderPalette;
     use std::{fs::File, io::Write, os::fd::OwnedFd, sync::atomic::AtomicU32};
 
+    fn failure_reason<'a>(node: &native_ui::dsl::Node<'a>) -> Option<&'a str> {
+        use native_ui::dsl::Content;
+        match node.content {
+            #[cfg(feature = "managed-document-editor")]
+            Content::AndroidPoliteStatus { text } => Some(text),
+            #[cfg(not(feature = "managed-document-editor"))]
+            Content::Text { text } => Some(text),
+            _ => None,
+        }
+    }
+
     /// Visible leaves in window coordinates, including the offset introduced by each slot.
     fn visible_leaves<'a>(root: &'a native_ui::dsl::Node<'a>) -> Vec<(IRect, &'a native_ui::dsl::Node<'a>)> {
         use native_ui::dsl::Content;
@@ -124,7 +141,7 @@ mod tests {
                     None
                 } else { Some((r, leaf)) }
             }
-            Content::Text { .. } => Some((n.bounds, n)),
+            _ if failure_reason(n).is_some() => Some((n.bounds, n)),
             _ => panic!("unexpected recovery slot"),
         }).collect()
     }
@@ -133,6 +150,7 @@ mod tests {
         use native_ui::dsl::{ActionId, Content, Node};
         fn find(root: &Node<'_>, label: &str) -> Option<Option<ActionId>> {
             match root.content {
+                _ if failure_reason(root) == Some(label) => Some(None),
                 Content::Text { text } if text == label => Some(None),
                 Content::Button { label: title, action, enabled: true, .. } if title == label => Some(Some(action)),
                 Content::Frame { children } => children.iter().find_map(|c| find(c, label)),
@@ -335,7 +353,12 @@ mod tests {
         bad.supply(&mut shell, &malformed);
         assert!(bad.stop.is_cancelled());
         assert!(matches!(bad.work.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
-        assert_eq!(item(&shell, "Missing ZIP end record"), Some(None));
+        assert_eq!(shell.present_open_failure(|root| {
+            let leaves = visible_leaves(root);
+            assert_eq!(leaves.iter().filter_map(|(_, n)| failure_reason(n))
+                .filter(|s| *s != super::TITLE).collect::<Vec<_>>(), ["Missing ZIP end record"]);
+            Some(Ok::<(), ()>(()))
+        }), Some(Ok(())));
         assert!(shell.route_back_scope().is_some(), "a failed internal parse must return to Home");
         let failed_back = action(&shell, HOME).unwrap();
         assert!(shell.reduce(AppEvent::Action(loading_back), |_| panic!("opened picker")).is_empty(),
@@ -402,7 +425,7 @@ mod tests {
             let bounds = IRect::new(0, 0, w, h);
             assert_eq!(failure.with_node(bounds, density, font, LeftToRight, |root| {
                 let children = visible_leaves(root);
-                assert!(matches!(children[0].1.content, Content::Text { text } if text == reason));
+                assert_eq!(failure_reason(children[0].1), Some(reason));
                 for (i, (r, a)) in children.iter().enumerate() {
                     assert!(0 <= r.left && r.left < r.right && r.right <= w);
                     assert!(0 <= r.top && r.top < r.bottom && r.bottom <= h);
@@ -498,7 +521,8 @@ mod tests {
         use native_ui::dsl::{Content, Node};
         let slots = |root: &Node<'_>| {
             visible_leaves(root).into_iter().map(|(r, n)| (r, match n.content {
-                Content::Text { text: UNAVAILABLE | super::TITLE } => None,
+                _ if failure_reason(n) == Some(UNAVAILABLE) => None,
+                Content::Text { text: super::TITLE } => None,
                 Content::Button { label: PICK | HOME, action, enabled: true, .. } => Some(action),
                 _ => panic!("unexpected failure control"),
             })).collect()
@@ -564,7 +588,7 @@ mod tests {
             let leaves = visible_leaves(root);
             let [(title_box, title), (reason_box, reason), (pick_box, choose), (home_box, home)] = leaves.as_slice() else { panic!("missing stock open-error title"); };
             assert!(matches!(title.content, Content::Text { text: "Couldn’t open document" }));
-            assert!(matches!(reason.content, Content::Text { text: "Could not open the PDF." }));
+            assert_eq!(failure_reason(reason), Some("Could not open the PDF."));
             assert!(matches!(choose.content, Content::Button { label: PICK, enabled: true, .. }));
             assert!(matches!(home.content, Content::Button { label: HOME, enabled: true, .. }));
             // Retained 1080x2400 stock frame: these are ink bands, not widget bounds.
@@ -596,6 +620,8 @@ mod tests {
                 Content::PassThroughFrame { children } => ("pass", children),
                 Content::Button { .. } => ("button", &[]),
                 Content::Text { .. } => ("text", &[]),
+                #[cfg(feature = "managed-document-editor")]
+                Content::AndroidPoliteStatus { .. } => ("polite", &[]),
                 _ => panic!("unexpected recovery node"),
             };
             out.push((kind, children.len()));

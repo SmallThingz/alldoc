@@ -1837,6 +1837,17 @@ impl Scene {
         Some((id, self.actions.get(index as usize)?))
     }
 
+    /// The trailing button is bound to the displayed edit, unlike section-wide Sort or Filter.
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    pub(crate) fn superseded_search_header(&self, editor: ActionId, action: ActionId, text_changed: bool) -> bool {
+        if !text_changed { return false; }
+        self.search_control(action).is_some_and(|(owner, command)| owner == editor && match command {
+            HomeAction::CloseSearch => true,
+            HomeAction::SetQuery(value) => value.is_empty(),
+            _ => false,
+        })
+    }
+
     #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
     fn retry_page_button(&mut self, bounds: IRect, name: &'static str) {
         let slot = self.button(bounds, name.into(), HomeAction::Retry(Refresh::Library));
@@ -2692,6 +2703,29 @@ mod tests {
         assert_eq!(home.commit_filter_change(&reopened, CheckboxChange { checked: true, ..slides }, None), None);
         assert_eq!(home.hidden, paired);
         assert_eq!(reopened.search.as_ref().unwrap().action, editor);
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn header_actions_do_not_outlive_the_edit_they_display() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.filter_status(FilterStatus::Ready);
+        let editor = home.editor;
+        let draw = |home: &Home| home.window_scene_with_search(360, 720, 1.0, 1.0,
+            LayoutDirection::LeftToRight, &[], Some(editor));
+        let empty = draw(&home);
+        let close = control(&empty, "Close search");
+        assert!(empty.superseded_search_header(editor, close, true));
+        assert!(!empty.superseded_search_header(editor, close, false));
+        assert!(home.commit_search(editor, "report".into()));
+        let typed = draw(&home);
+        let clear = control(&typed, "Clear search");
+        assert!(!typed.superseded_search_header(editor, clear, false)); // selection/focus alone
+        assert!(typed.superseded_search_header(editor, clear, true)); // even report -> reports -> report
+        let sort = control(&typed, "Sort documents · Recently modified");
+        assert!(!typed.superseded_search_header(editor, sort, true));
+        assert!(!typed.superseded_search_header(editor, close, true)); // retired scene action
     }
 
     #[cfg(feature = "managed-document-editor")]

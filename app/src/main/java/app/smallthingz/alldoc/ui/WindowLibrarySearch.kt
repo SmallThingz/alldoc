@@ -42,6 +42,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private var retired = false
     private var escapeQuery: String? = null
     private var inputRevision = 0L
+    private var sampledRevision = 0L
     // Stock keeps editing across ordinary focus traversal, but not across menu dismissal.
     private val fieldFocus = input.onFocusChangeListener
     private var editing = false
@@ -177,13 +178,27 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         return true
     }
 
-    fun isEditing(): Boolean = ownsField() && (editing || input.hasFocus())
+    // Sample both changes on the UI thread. Focus and text share one coalescing wake;
+    // equal final text does not mean a held Clear belongs to this edit anymore.
+    fun takeEditingState(): Int {
+        if (!ownsField()) return -1
+        val focus = if (editing || input.hasFocus()) 1 else 0
+        val changed = inputRevision != sampledRevision
+        sampledRevision = inputRevision
+        return focus or (if (changed) 2 else 0)
+    }
 
     fun query(): String? = if (ownsField()) escapeQuery ?: input.text.toString() else null
 
     fun clearWithoutFocus(): Boolean {
         if (!ownsField()) return false
-        if (!input.text.isNullOrEmpty()) input.text?.clear()
+        if (!input.text.isNullOrEmpty()) {
+            val expected = inputRevision + 1
+            input.text?.clear()
+            // Shell commits its own Clear immediately. Don't reject the next fresh Close
+            // because of its echoed wake, or acknowledge any intervening reentrant edit.
+            if (inputRevision == expected && input.length() == 0) sampledRevision = expected
+        }
         return ownsField()
     }
 

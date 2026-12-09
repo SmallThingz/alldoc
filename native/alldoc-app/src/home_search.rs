@@ -23,8 +23,6 @@ impl Shell {
         let Some((editor, command)) = scene.search_control(action) else { return false; };
         match command {
             HomeAction::CloseSearch if self.current_search().is_some() => {
-                // Retire this activation only. Keep any actual edit queued ahead of Close.
-                self.take_search_text();
                 self.library_search = None;
             }
             HomeAction::SetQuery(value) if value.is_empty() => {
@@ -61,9 +59,9 @@ impl Shell {
 
     pub(super) fn apply_search_change(&mut self, editor: ActionId, change: Result<SearchChange, jni::errors::Error>) -> bool {
         match change {
-            Ok(SearchChange::Query { text, editing }) => {
+            Ok(SearchChange::Query { text, editing, text_changed }) => {
                 let changed = self.observe_search_editing(editor, editing);
-                self.home.commit_search(editor, text) || changed
+                self.home.commit_search(editor, text) || changed || text_changed
             }
             Ok(SearchChange::Dismiss(text)) => {
                 self.home.commit_search(editor, text);

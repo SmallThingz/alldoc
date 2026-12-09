@@ -10,7 +10,7 @@ pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClas
         jni_sig!("(Ljava/lang/String;ZLjava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"))?;
     let class = LoaderContext::Loader(loader).load_class(env, jni_str!("app.smallthingz.alldoc.ui.WindowLibrarySearch"), true)?;
     env.get_method_id(&class, jni_str!("place"), jni_sig!("(IIII)Z"))?;
-    env.get_method_id(&class, jni_str!("isEditing"), jni_sig!("()Z"))?;
+    env.get_method_id(&class, jni_str!("takeEditingState"), jni_sig!("()I"))?;
     env.get_method_id(&class, jni_str!("query"), jni_sig!("()Ljava/lang/String;"))?;
     env.get_method_id(&class, jni_str!("clearAndFocus"), jni_sig!("()V"))?;
     env.get_method_id(&class, jni_str!("dismissForMenu"), jni_sig!("()V"))?;
@@ -19,7 +19,7 @@ pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClas
     Ok(())
 }
 
-pub(crate) enum SearchChange { Query { text: String, editing: bool }, Dismiss(String), Retired }
+pub(crate) enum SearchChange { Query { text: String, editing: bool, text_changed: bool }, Dismiss(String), Retired }
 
 pub(crate) struct LibrarySearch {
     pub(crate) action: ActionId,
@@ -85,8 +85,9 @@ impl LibrarySearch {
             if text.is_null() { return Ok(SearchChange::Retired); }
             let value = JString::cast_local(env, text)?.try_to_string(env)?;
             if notice == 2 { return Ok(SearchChange::Dismiss(value)); }
-            let editing = env.call_method(&self.binding, jni_str!("isEditing"), jni_sig!("()Z"), &[])?.z()?;
-            Ok(SearchChange::Query { text: value, editing })
+            let state = env.call_method(&self.binding, jni_str!("takeEditingState"), jni_sig!("()I"), &[])?.i()?;
+            if !(0..=3).contains(&state) { return Ok(SearchChange::Retired); }
+            Ok(SearchChange::Query { text: value, editing: state & 1 != 0, text_changed: state & 2 != 0 })
         }))
     }
 }

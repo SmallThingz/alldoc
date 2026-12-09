@@ -367,10 +367,7 @@ impl Shell {
     fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce(OpenRequest) -> Option<Route>) -> AppChanges {
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         let poll_search = match event {
-            AppEvent::Action(action) => {
-                if self.search_control(action) { return AppChanges::ALL; }
-                true
-            }
+            AppEvent::Action(_) => true,
             AppEvent::Checkbox(change) => matches!(&self.route, Route::Home(scene)
                 if self.home.filter_change_mask(scene, change).is_some()),
             _ => false,
@@ -378,8 +375,14 @@ impl Shell {
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         let query = if poll_search {
             match self.poll_search() {
-                Some((editor, Ok(managed_editor::SearchChange::Query { text, editing }))) => {
+                Some((editor, Ok(managed_editor::SearchChange::Query { text, editing, text_changed }))) => {
                     self.observe_search_editing(editor, editing);
+                    if let (AppEvent::Action(action), Route::Home(scene)) = (&event, &self.route)
+                        && scene.superseded_search_header(editor, *action, text_changed) {
+                        self.home.commit_search(editor, text);
+                        self.show_home();
+                        return AppChanges::ALL;
+                    }
                     Some((editor, text))
                 }
                 Some((editor, change)) => {
@@ -392,6 +395,8 @@ impl Shell {
         } else { None };
         #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
         let query = None;
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        if let AppEvent::Action(action) = event && self.search_control(action) { return AppChanges::ALL; }
         let changes = self.reduce_route(event, open_picker, query);
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         {

@@ -149,6 +149,60 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    @Test public void typingBeforeTrailingClickKeepsTheNewEditAndSelection() {
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            button(window, "Close search", oldClose -> {
+                EditText e = find(oldClose.getRootView(), EditText.class, EditText::hasFocus);
+                assertNotNull(e);
+                assertEquals("Find documents", e.getContentDescription());
+                field.set(e);
+                buffer.set(e.getText());
+                assertTrue(e.onCreateInputConnection(new EditorInfo()).commitText("report", 1));
+                assertTrue(oldClose.performClick());
+            });
+            EditText editor = field.get();
+            whenVisible(window, Button.class, b -> isTrailingClear(b, editor), oldClear -> {
+                assertSame(buffer.get(), editor.getText());
+                assertTrue(editor.hasFocus());
+                assertEquals("report", editor.getText().toString());
+                InputConnection input = editor.onCreateInputConnection(new EditorInfo());
+                assertTrue(input.commitText("s", 1));
+                assertTrue(input.deleteSurroundingText(1, 0)); // same bytes, different edit
+                editor.setSelection(5, 2);
+                assertTrue(oldClear.performClick());
+            });
+            // A later section action gives a visible acknowledgement past the queued click.
+            whenVisible(window, Button.class, b -> b.isEnabled() && b.getText().toString().startsWith("Sort documents · "),
+                    sort -> assertTrue(sort.performClick()));
+            button(window, "Done sorting", done -> {
+                assertTrue(editor.isAttachedToWindow());
+                assertSame(buffer.get(), editor.getText());
+                assertEquals("report", editor.getText().toString());
+                assertEquals(5, editor.getSelectionStart());
+                assertEquals(2, editor.getSelectionEnd());
+                assertTrue(done.performClick());
+            });
+            whenVisible(window, Button.class, b -> isTrailingClear(b, editor), clear -> assertTrue(clear.performClick()));
+            button(window, "Close search", close -> {
+                assertEquals(0, editor.length());
+                assertSame(buffer.get(), editor.getText());
+                assertTrue(close.performClick());
+            });
+            button(window, "Find documents", b -> assertFalse(editor.isAttachedToWindow()));
+        }
+    }
+
+    // A No-matches card also says Clear search; only the header shares the editor's row.
+    private static boolean isTrailingClear(Button button, EditText editor) {
+        android.graphics.Rect a = new android.graphics.Rect(), b = new android.graphics.Rect();
+        return "Clear search".contentEquals(button.getText()) && button.getGlobalVisibleRect(a)
+                && editor.getGlobalVisibleRect(b) && a.top < b.bottom && b.top < a.bottom;
+    }
+
     /** Clear requests focus after layout. A newer IME Search must cancel that request too. */
     @Test public void submittingBeforeClearLayoutDoesNotReopenTheDockedIme() {
         org.junit.Assume.assumeTrue("requires the docked-IME fixture", "true".equals(

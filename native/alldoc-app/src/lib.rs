@@ -56,7 +56,21 @@ enum Route {
     Pdf(external_picker::Page),
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     ManagedEditor(managed_editor::Scene),
-    NeedsHost(HomeEffect),
+    NeedsHost {
+        effect: HomeEffect,
+        #[cfg(any(target_os = "android", test))]
+        back: Option<std::num::NonZeroU32>,
+    },
+}
+
+impl Route {
+    fn needs_host(effect: HomeEffect) -> Self {
+        Self::NeedsHost {
+            effect,
+            #[cfg(any(target_os = "android", test))]
+            back: platform_contract::new_back_owner(),
+        }
+    }
 }
 
 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
@@ -409,18 +423,43 @@ impl Shell {
 
     #[cfg(target_os = "android")]
     fn route_back_scope(&self) -> Option<native_ui::app::SystemBackScope> {
+        self.back_owner().map(native_ui::app::SystemBackScope)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn back_owner(&self) -> Option<std::num::NonZeroU32> {
         match &self.route {
             Route::Home(scene) => {
                 let owner = self.home.menu_back_owner(scene);
-                #[cfg(feature = "managed-document-editor")]
+                #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                 let owner = owner.or_else(|| self.current_search().and_then(|f| f.editing.back));
-                owner.map(native_ui::app::SystemBackScope)
+                owner
             }
-            Route::Reader(reader) => reader.home_back,
-            #[cfg(feature = "managed-document-editor")]
-            Route::External(flow) => flow.indexed_loading_back().map(native_ui::app::SystemBackScope),
+            Route::NeedsHost { back, .. } => *back,
+            #[cfg(target_os = "android")]
+            Route::Reader(reader) => reader.home_back.map(|scope| scope.0),
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            Route::External(flow) => flow.indexed_loading_back(),
             _ => None,
         }
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn commit_back(&mut self, owner: std::num::NonZeroU32) -> AppChanges {
+        if self.back_owner() != Some(owner) { return AppChanges::NONE; }
+        if let Route::Home(scene) = &self.route {
+            let dismissed = self.home.dismiss_menu_if_current(scene, owner);
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            if !dismissed {
+                // Only the current editing visit can own Home Back below a menu.
+                self.take_search_text();
+                self.library_search = None;
+            }
+            #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
+            debug_assert!(dismissed);
+        }
+        self.show_home();
+        AppChanges::ALL
     }
 
     fn reduce_route(&mut self, event: AppEvent, open_picker: impl FnOnce(OpenRequest) -> Option<Route>,
@@ -494,30 +533,7 @@ impl Shell {
                 if matches!(self.route, Route::Home(_)) { self.show_home(); }
             }
             #[cfg(target_os = "android")]
-            AppEvent::SystemBackCommitted(scope) => {
-                let handled = match &self.route {
-                    Route::Home(scene) => {
-                        if self.home.dismiss_menu_if_current(scene, scope.0) { true }
-                        else {
-                            #[cfg(feature = "managed-document-editor")]
-                            if self.home.menu_back_owner(scene).is_none() &&
-                                self.current_search().is_some_and(|f| f.editing.back == Some(scope.0)) {
-                                self.take_search_text();
-                                self.library_search = None;
-                                self.show_home();
-                                return AppChanges::ALL;
-                            }
-                            false
-                        }
-                    }
-                    Route::Reader(reader) => reader.home_back == Some(scope),
-                    #[cfg(feature = "managed-document-editor")]
-                    Route::External(flow) => flow.indexed_loading_back() == Some(scope.0),
-                    _ => false,
-                };
-                if !handled { return AppChanges::NONE; }
-                self.show_home();
-            }
+            AppEvent::SystemBackCommitted(scope) => return self.commit_back(scope.0),
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
             AppEvent::Checkbox(change) => {
                 let Route::Home(scene) = &self.route else { return AppChanges::NONE; };
@@ -558,7 +574,7 @@ impl Shell {
                                 .ok().flatten()
                         });
                         if let Some(row) = input {
-                            self.route = open_picker(OpenRequest::Indexed(row)).unwrap_or(Route::NeedsHost(effect));
+                            self.route = open_picker(OpenRequest::Indexed(row)).unwrap_or_else(|| Route::needs_host(effect));
                         } else {
                             self.retire_indexed_read();
                             self.show_home();
@@ -569,7 +585,7 @@ impl Shell {
                             HomeEffect::RepickRecent(target) => Some(target.uri().clone()),
                             _ => None,
                         };
-                        self.route = open_picker(OpenRequest::Picker(expected)).unwrap_or(Route::NeedsHost(effect));
+                        self.route = open_picker(OpenRequest::Picker(expected)).unwrap_or_else(|| Route::needs_host(effect));
                     }
                     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                     Some(HomeEffect::OpenDrafts) => {
@@ -578,7 +594,7 @@ impl Shell {
                         // must already have installed its weak owner and result wake.
                         self.route = match &self.editor {
                             Some((editor, wake)) => Route::ManagedEditor(managed_editor::Scene::open(editor, wake)),
-                            None => Route::NeedsHost(HomeEffect::OpenDrafts),
+                            None => Route::needs_host(HomeEffect::OpenDrafts),
                         };
                     }
                     // The Home model has applied the new visibility to this session.
@@ -605,13 +621,13 @@ impl Shell {
                         let _ = mask;
                         self.show_home();
                     }
-                    Some(effect) => self.route = Route::NeedsHost(effect),
+                    Some(effect) => self.route = Route::needs_host(effect),
                     None if self.home.owns(scene) => return AppChanges::NONE,
                     None => self.show_home(),
                 },
                 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                 Route::ManagedEditor(scene) if !scene.is_ready() && action == BACK_TO_HOME => self.show_home(),
-                Route::Reader(_) | Route::NeedsHost(_) if action == BACK_TO_HOME => {
+                Route::Reader(_) | Route::NeedsHost { .. } if action == BACK_TO_HOME => {
                     self.show_home();
                 }
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
@@ -619,7 +635,7 @@ impl Shell {
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
                 Route::External(flow) if flow.failure().is_some_and(|f| f.chooses(action)) => {
                     // A new foreground selection, even if the failed open began from Recents.
-                    self.route = open_picker(OpenRequest::Picker(None)).unwrap_or(Route::NeedsHost(HomeEffect::OpenPicker));
+                    self.route = open_picker(OpenRequest::Picker(None)).unwrap_or_else(|| Route::needs_host(HomeEffect::OpenPicker));
                 }
                 #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
                 Route::External(flow) => {
@@ -778,7 +794,7 @@ impl Shell {
             }
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
             Route::ManagedEditor(scene) => (scene.message(), submit),
-            Route::NeedsHost(effect) => (match effect {
+            Route::NeedsHost { effect, .. } => (match effect {
                 HomeEffect::EditSearch { .. } => "Text entry requires a connected editor.",
                 HomeEffect::OpenPicker | HomeEffect::RepickRecent(_) | HomeEffect::RequestAccess => {
                     "Opening files requires a connected document provider."
@@ -1294,7 +1310,7 @@ pub mod terminal_app {
 
             // The stock TTY path still uses the ordinary button declaration.
             press(&mut app, "Find: Report 12");
-            assert!(matches!(&app.0.route, Route::NeedsHost(HomeEffect::EditSearch { .. })));
+            assert!(matches!(&app.0.route, Route::NeedsHost { effect: HomeEffect::EditSearch { .. }, .. }));
         }
 
         #[test]
@@ -1341,7 +1357,7 @@ pub mod terminal_app {
             assert_eq!(visible(&state), Some((visit, action, canonical.clone())));
 
             press(&mut state, "Settings");
-            assert!(matches!(&state.app.0.route, Route::NeedsHost(HomeEffect::Settings)));
+            assert!(matches!(&state.app.0.route, Route::NeedsHost { effect: HomeEffect::Settings, .. }));
             assert_eq!(visible(&state), None);
             assert!(state.committed(TextFieldChange { action, value: "departed" }).is_empty());
             press(&mut state, "Back to Home");
@@ -1641,12 +1657,42 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_screen_back_is_stable_on_redraw_and_scoped_to_one_visit() {
+        let mut shell = shell_with_picker();
+        shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
+        click(&mut shell, "Library");
+        shell.home.reduce(library::HomeAction::SetQuery("report".into()));
+        shell.show_home();
+        click(&mut shell, "Settings");
+        let first = shell.back_owner().expect("the displayed fallback must own Back");
+        shell.update(AppEvent::Resized(WindowMetrics::new(640, 360)));
+        assert_eq!(shell.back_owner(), Some(first));
+        assert!(!shell.commit_back(first).is_empty());
+        assert!(shell.back_owner().is_none());
+        assert!(shell.with_node(ReaderPalette::Inherit, |n| button(n, "Clear search")).flatten().is_some());
+
+        click(&mut shell, "Settings");
+        let second = shell.back_owner().unwrap();
+        assert_ne!(first, second);
+        assert!(shell.commit_back(first).is_empty());
+        assert_eq!(shell.back_owner(), Some(second));
+        click(&mut shell, "Back to Home");
+        click(&mut shell, "Filter documents");
+        let menu = shell.back_owner().unwrap();
+        assert_ne!(menu, second);
+        assert!(shell.commit_back(second).is_empty());
+        assert_eq!(shell.back_owner(), Some(menu));
+        assert!(!shell.commit_back(menu).is_empty());
+        assert!(shell.back_owner().is_none());
+    }
+
+    #[test]
     fn unavailable_picker_retains_request_and_returns_to_selected_library_tab() {
         let mut shell = shell_with_picker();
         shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
         click(&mut shell, "Library");
         click(&mut shell, "Open a document");
-        assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
+        assert!(matches!(shell.route, Route::NeedsHost { effect: HomeEffect::OpenPicker, .. }));
         click(&mut shell, "Back to Home");
         assert!(shell.with_node(ReaderPalette::Inherit, |root| button(root, "Library (selected)")).flatten().is_some());
     }
@@ -1671,7 +1717,7 @@ mod tests {
             None
         });
         assert_eq!(launches, 1);
-        assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
+        assert!(matches!(shell.route, Route::NeedsHost { effect: HomeEffect::OpenPicker, .. }));
         assert!(shell.reduce(AppEvent::Action(current), unexpected).is_empty());
         shell.reduce(AppEvent::Action(BACK_TO_HOME), unexpected);
         assert!(shell.with_node(ReaderPalette::Inherit, |n| button(n, "Library (selected)")).flatten().is_some());
@@ -1735,7 +1781,7 @@ mod tests {
             assert!(matches!(expected, OpenRequest::Picker(Some(target)) if target == uri));
             None // provider is not attached
         });
-        assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::RepickRecent(_))));
+        assert!(matches!(shell.route, Route::NeedsHost { effect: HomeEffect::RepickRecent(_), .. }));
         click(&mut shell, "Back to Home");
         let before_close = repick(&shell).expect("unavailable launch did not change history");
         shell.update(AppEvent::Closed);
@@ -1885,7 +1931,7 @@ mod tests {
         assert!(prev.right <= next.left);
         // These transitions retire the scene, but not the Recents cursor.
         click(&mut shell, "Settings");
-        assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::Settings)));
+        assert!(matches!(shell.route, Route::NeedsHost { effect: HomeEffect::Settings, .. }));
         click(&mut shell, "Back to Home");
         let large_rect = IRect::new(12, 264, 468, 330);
         assert_eq!(home_target(&shell, first).unwrap().0, large_rect);

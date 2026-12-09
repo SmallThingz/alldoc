@@ -230,7 +230,7 @@ impl DesktopApp {
         if matches!(self.shell.route, Route::Reader(_)) && self.active.is_none() { self.previous = None; }
         // Home validates the published scene, catalog generation, revision,
         // scope and source before it issues this request. Never key by title.
-        if let Route::NeedsHost(HomeEffect::OpenDocument(source)) = &self.shell.route
+        if let Route::NeedsHost { effect: HomeEffect::OpenDocument(source), .. } = &self.shell.route
             && source.revision == 1 && source.catalog_generation == self.shell.home.catalog().generation
             && let Some(index) = source.id.checked_sub(1).and_then(|n| usize::try_from(n).ok())
             && let Some(entry) = self.entries.get(index) && entry.key == source.uri

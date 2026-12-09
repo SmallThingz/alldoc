@@ -275,6 +275,24 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    @Test public void systemBackFromUnavailableSettingsRestoresTheLibrarySort() {
+        org.junit.Assume.assumeTrue("selected system Back bridge requires API 33+", android.os.Build.VERSION.SDK_INT >= 33);
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            whenVisible(window, Button.class, b -> b.isEnabled() && b.getText().toString().startsWith("Sort documents · "),
+                    sort -> assertTrue(sort.performClick()));
+            button(window, "Name A–Z", b -> assertTrue(b.performClick()));
+            button(window, "Sort documents · Name A–Z", b -> {});
+            button(window, "Settings", b -> assertTrue(b.performClick()));
+            button(window, "Back to Home", b -> assertTrue(b.hasWindowFocus()));
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            button(window, "Sort documents · Name A–Z", b -> {
+                assertTrue(b.hasWindowFocus());
+                assertNull(find(b.getRootView(), Button.class, v -> "Back to Home".contentEquals(v.getText())));
+            });
+        }
+    }
+
     @Test public void dormantSearchLetsSystemBackThroughAndRefocusStartsANewVisit() {
         org.junit.Assume.assumeTrue("selected system Back bridge requires API 33+", android.os.Build.VERSION.SDK_INT >= 33);
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();

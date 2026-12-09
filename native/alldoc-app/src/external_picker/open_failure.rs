@@ -462,7 +462,7 @@ mod tests {
         shell.route = Route::External(Flow(Err(OpenFailure::new(UNAVAILABLE))));
         let choose = action(&shell, "Choose another document").unwrap();
         shell.reduce(AppEvent::Action(choose), |expected| { assert!(matches!(expected, crate::OpenRequest::Picker(None))); None });
-        assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
+        assert!(matches!(shell.route, Route::NeedsHost { effect: HomeEffect::OpenPicker, .. }));
         assert!(shell.reduce(AppEvent::Action(choose), |_| panic!("replayed activation")).is_empty());
         shell.update(AppEvent::Action(BACK_TO_HOME));
         assert!(matches!(shell.route, Route::Home(_)));

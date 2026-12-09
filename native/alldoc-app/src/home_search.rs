@@ -14,7 +14,7 @@ impl Shell {
             owner.open_search(action, &value, tab == Tab::Folders, move || wake.wake().is_ok()).ok().flatten()
         });
         if self.library_search.is_some() { self.show_home(); }
-        else { self.route = Route::NeedsHost(HomeEffect::EditSearch { tab, editor: action, value }); }
+        else { self.route = Route::needs_host(HomeEffect::EditSearch { tab, editor: action, value }); }
     }
 
     pub(super) fn search_control(&mut self, action: ActionId) -> bool {

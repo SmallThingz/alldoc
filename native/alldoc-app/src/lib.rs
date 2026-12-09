@@ -669,7 +669,7 @@ impl Shell {
                     if !flow.navigate(action) { return AppChanges::NONE; }
                 }
                 #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
-                Route::Pdf(_) if action == BACK_TO_HOME => self.show_home(),
+                Route::Pdf(page) if action == page.home => self.show_home(),
                 Route::Reader(reader) => {
                     if !reader.activate(action) {
                         return AppChanges::NONE;
@@ -805,7 +805,7 @@ impl Shell {
             Route::External(flow) => {
                 #[cfg(feature = "external-pdf-page")]
                 let submit = match flow.with_pdf(
-                    BACK_TO_HOME, bounds, density(self.configuration), font_scale(self.configuration), submit,
+                    bounds, density(self.configuration), font_scale(self.configuration), submit,
                 ) {
                     Ok(result) => return Some(result),
                     Err(submit) => submit,
@@ -820,7 +820,7 @@ impl Shell {
             #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
             Route::Pdf(page) => {
                 return Some(page.with_node(
-                    bounds.right, bounds.bottom, density(self.configuration), BACK_TO_HOME, reader_palette, submit,
+                    bounds.right, bounds.bottom, density(self.configuration), reader_palette, submit,
                 ));
             }
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
@@ -897,7 +897,7 @@ impl Shell {
         {
             let mut frame = Some(frame);
             if let Route::External(flow) = &self.route && let Some(result) = flow.zoom_view(
-                self.metrics.bounds(), density(self.configuration), font_scale(self.configuration), BACK_TO_HOME,
+                self.metrics.bounds(), density(self.configuration), font_scale(self.configuration),
                 |root| self.present_scene(frame.take().unwrap(), root),
             ) { return result; }
             // A replacement route also crosses the actual host boundary. None

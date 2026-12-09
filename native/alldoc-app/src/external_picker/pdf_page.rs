@@ -116,6 +116,7 @@ enum Load { Needed, Pending(BaseRequest), Ready, Failed(&'static str, Option<Act
 pub(super) struct PdfPage<I = AndroidBitmap> {
     document: Ticket,
     pub(super) home_back: Option<std::num::NonZeroU32>,
+    pub(super) home: ActionId,
     count: u32,
     pager_base: u32,
     target: u32,
@@ -131,9 +132,10 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
 }
 
 impl<I> PdfPage<I> {
-    pub(super) fn new(document: Ticket, scope: RenderScope, page_count: u32) -> Option<Self> {
-        (1..=i32::MAX as u32).contains(&page_count).then(|| Self {
-            document, home_back: None, count: page_count,
+    pub(super) fn new(document: Ticket, scope: RenderScope, page_count: u32) -> Result<Self, &'static str> {
+        if !(1..=i32::MAX as u32).contains(&page_count) { return Err("The PDF has no readable page."); }
+        Ok(Self {
+            document, home_back: None, home: super::document_home_action()?, count: page_count,
             pager_base: if page_count > 1 { reserve_actions(&NEXT_ACTION, 2).map_or(DISABLED_PAGER, |id| id.0) } else { DISABLED_PAGER },
             target: 0, generation: 0, appearance: None, document_appearance: None,
             layout: ReaderLayout::new(0, 0, 1.0),
@@ -363,20 +365,21 @@ impl<I> PdfPage<I> {
 }
 
 impl PdfPage {
-    pub(super) fn with_node<R>(&self, back: ActionId, bounds: IRect, density: f32, font_scale: f32,
+    pub(super) fn with_node<R>(&self, bounds: IRect, density: f32, font_scale: f32,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
-        self.with_preview(back, bounds, density, font_scale, Node::android_bitmap, submit)
+        self.with_preview(bounds, density, font_scale, Node::android_bitmap, submit)
     }
 }
 
 impl<I> PdfPage<I> {
     pub(super) fn is_failed(&self) -> bool { matches!(self.load, Load::Failed(..)) }
 
-    fn with_preview<'a, R>(&'a self, back: ActionId, bounds: IRect, density: f32, font_scale: f32,
+    fn with_preview<'a, R>(&'a self, bounds: IRect, density: f32, font_scale: f32,
         image_node: impl FnOnce(IRect, &'a I) -> Node<'a>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
+        let back = self.home;
         let (width, height) = self.layout.body_size();
         let retry = self.retry_action();
         // Preserve the ordinary stock split when it already has room. The
@@ -932,7 +935,7 @@ mod tests {
             }
         }
         let mut page = reader_with_count::<AndroidBitmap>(3);
-        let back = ActionId(9);
+        let back = page.home;
         assert!(page.navigate(page.pager_actions()[1]));
         let r = page.take_request().unwrap();
         fn retry_button(node: &Node<'_>) -> Option<ActionId> {
@@ -943,10 +946,10 @@ mod tests {
                 _ => None,
             }
         }
-        assert_eq!(page.with_node(back, IRect::new(0, 0, 1144, 1092), 2.0, 1.0, retry_button), None);
+        assert_eq!(page.with_node(IRect::new(0, 0, 1144, 1092), 2.0, 1.0, retry_button), None);
         assert_eq!(page.finish_idle(Err((r, "Render failed."))), Completion::Failed);
-        let action = page.with_node(back, IRect::new(0, 0, 1144, 1092), 2.0, 1.0, retry_button).unwrap();
-        page.with_node(back, IRect::new(0, 0, 1144, 1092), 2.0, 1.0, |node| {
+        let action = page.with_node(IRect::new(0, 0, 1144, 1092), 2.0, 1.0, retry_button).unwrap();
+        page.with_node(IRect::new(0, 0, 1144, 1092), 2.0, 1.0, |node| {
             assert_eq!(retry_button(node), Some(action));
             assert!(visible(node, "Could not load page 2: Render failed.", None));
             assert!(visible(node, "PDF", None));
@@ -956,7 +959,7 @@ mod tests {
             }
         });
         assert!(page.navigate(action));
-        assert_eq!(page.with_node(back, IRect::new(0, 0, 1144, 1092), 2.0, 1.0, retry_button), None);
+        assert_eq!(page.with_node(IRect::new(0, 0, 1144, 1092), 2.0, 1.0, retry_button), None);
     }
 
     #[test]
@@ -987,7 +990,7 @@ mod tests {
             assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
             let failed_action = page.retry_action().unwrap();
             let mut painted = false;
-            page.with_preview(ActionId(9), IRect::new(0, 0, width, height), density, 1.0, |fit, image| {
+            page.with_preview(IRect::new(0, 0, width, height), density, 1.0, |fit, image| {
                 assert_eq!(*image, 11);
                 assert_eq!(fit, aspect_fit(portrait(), (shown.body.0, shown.body.1 - 96)).unwrap());
                 painted = true; // Generic image factory only, not a native pixel claim.
@@ -1015,7 +1018,7 @@ mod tests {
         let failed = page.take_request().unwrap();
         assert_eq!(failed.page, shown.page);
         assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
-        page.with_preview(ActionId(9), IRect::new(0, 0, 1144, 942), 2.0, 1.0,
+        page.with_preview(IRect::new(0, 0, 1144, 942), 2.0, 1.0,
             |fit, image| { assert_eq!(*image, 11); ui!(frame(fit, None) {}) },
             |root| {
                 assert!(has_text(root, "PDF"));

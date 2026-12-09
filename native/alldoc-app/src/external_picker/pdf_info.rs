@@ -49,24 +49,26 @@ fn finish(
     super::close_pdf(close).map_err(message)?;
     let metrics = metrics?; // In particular, a failed Page.close beats late cancellation.
     check(cancel)?;
-    Ok(Page::new(count, metrics))
+    Page::new(count, metrics)
 }
 
 pub(crate) struct Page {
     status: Box<str>,
+    pub(crate) home: ActionId,
     pub(crate) home_back: Option<std::num::NonZeroU32>,
 }
 
 impl Page {
-    fn new(count: u32, metrics: PageMetrics) -> Self {
-        Self {
+    fn new(count: u32, metrics: PageMetrics) -> Result<Self, &'static str> {
+        Ok(Self {
+            home: super::document_home_action()?,
             status: format!("Page 1/{count}: {} × {} points", metrics.width_points(), metrics.height_points()).into_boxed_str(),
             home_back: None, // the UI accepts the worker's ticket before assigning a return destination
-        }
+        })
     }
 
     pub(crate) fn with_node<R>(
-        &self, width: i32, height: i32, density: f32, back: ActionId,
+        &self, width: i32, height: i32, density: f32,
         palette: ReaderPalette<'_>, submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
         ReaderLayout::new(width, height, density).with_node(
@@ -76,7 +78,7 @@ impl Page {
                 body: "PDF page image unavailable",
             },
             ReaderActions {
-                back: ReaderAction { label: "Back to Home", action: back.0, enabled: true },
+                back: ReaderAction { label: "Back to Home", action: self.home.0, enabled: true },
                 paging: None,
             },
             palette,
@@ -111,14 +113,23 @@ mod tests {
     }
 
     #[test]
+    fn metadata_pdf_back_is_local_even_with_the_same_page_metrics() {
+        super::super::tests::check_visible_pdf_back("Back to Home", |shell| {
+            let metrics = PageMetrics::new(600, 800).unwrap();
+            let page = finish(3, Ok(metrics), &Cancellation::default(), || Ok(())).unwrap();
+            shell.route = crate::Route::Pdf(page);
+        });
+    }
+
+    #[test]
     fn first_page_metadata_uses_four_stock_nodes_at_the_supplied_density() {
-        let page = Page::new(3, PageMetrics::new(600, 800).unwrap());
-        let back = ActionId(17);
+        let page = Page::new(3, PageMetrics::new(600, 800).unwrap()).unwrap();
+        let back = page.home;
         for (density, back_bounds) in [
             (1.0, IRect::new(16, 12, 192, 68)),
             (2.0, IRect::new(32, 24, 384, 136)),
         ] {
-            page.with_node(480, 960, density, back, ReaderPalette::Inherit, |root| {
+            page.with_node(480, 960, density, ReaderPalette::Inherit, |root| {
                 assert_eq!(root.bounds, IRect::new(0, 0, 480, 960));
                 let Content::Frame { children: [button, scope, status, body] } = root.content
                     else { panic!("expected four stock reader controls") };

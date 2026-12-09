@@ -121,13 +121,13 @@ public final class LibrarySearchInstrumentationTest {
     @Test public void reopenedBundledGuideSupportsKeyboardPagingAndExposesTheCurrentText() {
         try (ActivityScenario<Activity> window = launchHome()) {
             for (int visit = 0; visit < 2; visit++) {
-                activateGuideButtonFromKeyboard(window, "Open Office guide example");
+                activateReaderButtonFromKeyboard(window, "Open Office guide example");
                 guideText(window, "AllDoc field guide");
-                activateGuideButtonFromKeyboard(window, "Next text");
+                activateReaderButtonFromKeyboard(window, "Next text");
                 guideText(window, "Normal view scrolls");
-                activateGuideButtonFromKeyboard(window, "Previous text");
+                activateReaderButtonFromKeyboard(window, "Previous text");
                 guideText(window, "AllDoc field guide");
-                activateGuideButtonFromKeyboard(window, "Back to Home");
+                activateReaderButtonFromKeyboard(window, "Back to Home");
             }
             button(window, "Open Office guide example", b -> assertTrue(b.hasWindowFocus()));
         }
@@ -147,7 +147,7 @@ public final class LibrarySearchInstrumentationTest {
 
     // Traverse the real window. Direct requestFocus/performClick would let an unreachable
     // control pass. Bound the search by this window's focusable population, not a fixed tab order.
-    private static void tabToGuideButton(ActivityScenario<Activity> window, String name) {
+    private static void tabToReaderButton(ActivityScenario<Activity> window, String name) {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         int[] budget = new int[1];
         button(window, name, b -> {
@@ -172,8 +172,8 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
-    private static void activateGuideButtonFromKeyboard(ActivityScenario<Activity> window, String name) {
-        tabToGuideButton(window, name);
+    private static void activateReaderButtonFromKeyboard(ActivityScenario<Activity> window, String name) {
+        tabToReaderButton(window, name);
         button(window, name, b -> {
             assertTrue(b.hasWindowFocus() && b.getRootView().findFocus() == b);
             AccessibilityNodeInfo node = b.createAccessibilityNodeInfo();
@@ -198,16 +198,23 @@ public final class LibrarySearchInstrumentationTest {
             documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
             int blue = Color.rgb(31, 92, 117), rust = Color.rgb(143, 59, 41);
             byte[] first = awaitOfficeGuidePage(window, 1, blue);
-            button(window, "Next", b -> assertTrue(b.isEnabled() && b.performClick()));
+            activateReaderButtonFromKeyboard(window, "Next");
             byte[] second = awaitOfficeGuidePage(window, 2, rust);
-            button(window, "Previous", b -> assertTrue(b.isEnabled() && b.performClick()));
+            activateReaderButtonFromKeyboard(window, "Previous");
             assertArrayEquals("first page pixels after Previous", first, awaitOfficeGuidePage(window, 1, blue));
-            button(window, "Next", b -> assertTrue(b.isEnabled() && b.performClick()));
+            activateReaderButtonFromKeyboard(window, "Next");
             assertArrayEquals("second page pixels after Next", second, awaitOfficeGuidePage(window, 2, rust));
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             whenVisible(window, EditText.class, e -> e.hasWindowFocus()
                     && "Find documents".equals(e.getContentDescription()), e -> assertFalse(e.hasFocus()));
             documentRow(window, row, b -> assertTrue(b.isShown()));
+            window.onActivity(a -> assertSame(original.get(), a));
+
+            // Reopen the same indexed file. The page and its visible Back belong to a new visit.
+            documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            assertArrayEquals("reopened first page pixels", first, awaitOfficeGuidePage(window, 1, blue));
+            activateReaderButtonFromKeyboard(window, "Back");
+            documentRow(window, row, b -> assertTrue(b.isShown() && b.hasWindowFocus()));
             window.onActivity(a -> assertSame(original.get(), a));
         }
     }

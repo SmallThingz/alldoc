@@ -141,14 +141,14 @@ struct Loading {
     home: ActionId, // The visible escape is local to this visit, including for incoming documents.
 }
 
-fn pending_home_action() -> Result<ActionId, &'static str> {
+fn document_home_action() -> Result<ActionId, &'static str> {
     let [home] = crate::reading_scene::reader_actions().ok_or(UNAVAILABLE)?;
     Ok(home)
 }
 
 impl Loading {
     fn new(ticket: Ticket, back: Option<std::num::NonZeroU32>) -> Result<Self, &'static str> {
-        Ok(Self { ticket, back, home: pending_home_action()? })
+        Ok(Self { ticket, back, home: document_home_action()? })
     }
 
     fn internal(ticket: Ticket) -> Result<Self, &'static str> {
@@ -430,7 +430,7 @@ impl Flow {
             Ok(Phase::Picking(_, _, home)) => *home,
             Ok(Phase::Opening(visit) | Phase::Parsing(visit)) => visit.home,
             #[cfg(feature = "external-pdf-page")]
-            Ok(Phase::Pdf(..)) => crate::BACK_TO_HOME,
+            Ok(Phase::Pdf(_, page)) => page.home,
             Err(_) => crate::BACK_TO_HOME,
         }
     }
@@ -497,16 +497,16 @@ impl Flow {
 
     #[cfg(feature = "external-pdf-zoom")]
     pub(crate) fn zoom_view<E>(&self, bounds: native_ui::IRect, density:f32, font:f32,
-        back:native_ui::dsl::ActionId, draw:impl FnOnce(&native_ui::dsl::Node<'_>)->Result<(),E>,
+        draw:impl FnOnce(&native_ui::dsl::Node<'_>)->Result<(),E>,
     ) -> Option<Result<(),E>> {
         let live = self.0.as_ref().ok()?;
         if live.replies.strong_count() == 0 { return None; }
         let Phase::Pdf(_, page) = &live.phase else { return None };
-        live.zoom.view(page,bounds,density,font,back,draw)
+        live.zoom.view(page,bounds,density,font,draw)
     }
 
     pub(crate) fn with_pdf<R, F: FnOnce(&native_ui::dsl::Node<'_>) -> R>(
-        &self, back: native_ui::dsl::ActionId, bounds: native_ui::IRect, density: f32, font_scale: f32,
+        &self, bounds: native_ui::IRect, density: f32, font_scale: f32,
         submit: F,
     ) -> Result<R, F> {
         if let Ok(live) = &self.0 {
@@ -515,10 +515,10 @@ impl Flow {
                     // Stock shape stays canonical even before a zoom host is attached;
                     // the caller still owns actual submission and any retirement barrier.
                     #[cfg(feature = "external-pdf-zoom")]
-                    return Ok(page.with_node(back, bounds, density, font_scale,
+                    return Ok(page.with_node(bounds, density, font_scale,
                         |root| pdf_zoom::with_stable_fit_zoom_node(root, None, submit)));
                     #[cfg(not(feature = "external-pdf-zoom"))]
-                    return Ok(page.with_node(back, bounds, density, font_scale, submit));
+                    return Ok(page.with_node(bounds, density, font_scale, submit));
                 }
             }
         }
@@ -623,7 +623,7 @@ impl Live {
         let slot = Slot::claim()?;
         #[cfg(feature = "external-pdf-zoom")]
         let (slot, interest) = Slot::claim(wake).ok_or(BUSY)?;
-        let home = pending_home_action()?;
+        let home = document_home_action()?;
         // Same original bounded worker; no picker is issued by its prologue.
         let (stop, work, replies) = start_worker(slot, wake,
             #[cfg(feature = "external-pdf-reader")] pdf,
@@ -699,7 +699,7 @@ impl Live {
                 let document = NEXT_SCOPE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                     .map_err(|_| UNAVAILABLE)?;
                 let scope = RenderScope { document, lease: 1, generation: 0 };
-                let mut page = PdfPage::new(ticket, scope, opened.count).ok_or("The PDF has no readable page.")?;
+                let mut page = PdfPage::new(ticket, scope, opened.count)?;
                 // A newly admitted PDF is a new visit, not the indexed row's loading claim.
                 page.home_back = self.new_pdf_back();
                 page.set_document_appearance(opened.appearance);
@@ -800,6 +800,57 @@ mod tests {
         assert!(jobs.recv().is_err());
     }
 
+    #[cfg(feature = "external-pdf-reader")]
+    pub(super) fn check_visible_pdf_back(label: &str, mut install: impl FnMut(&mut crate::Shell)) {
+        use crate::{Route, Shell};
+        use native_ui::{app::{AppEvent, WindowMetrics}, dsl::{Content, Node}};
+        use smallthingz_native_ui::alldoc::ReaderPalette;
+        fn button(node: &Node<'_>, label: &str) -> Option<ActionId> {
+            match node.content {
+                Content::Button { label: title, action, enabled: true, .. } if title == label => Some(action),
+                Content::Frame { children } => children.iter().find_map(|child| button(child, label)),
+                _ => None,
+            }
+        }
+        let shown = |shell: &Shell| shell.with_node(ReaderPalette::Inherit,
+            |root| button(root, label)).flatten().expect("visible PDF Back");
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(640, 920)));
+        install(&mut shell);
+        let old = shown(&shell);
+        assert!(!shell.reduce(AppEvent::Action(old), |_| panic!("Back opened a picker")).is_empty());
+        assert!(matches!(shell.route, Route::Home(_)));
+        install(&mut shell);
+        assert!(shell.reduce(AppEvent::Action(old), |_| panic!("Back opened a picker")).is_empty(),
+            "retired visible Back closed the next PDF");
+        let current = shown(&shell);
+        assert_ne!(current, old);
+        assert!(!shell.reduce(AppEvent::Action(current), |_| panic!("Back opened a picker")).is_empty());
+        assert!(matches!(shell.route, Route::Home(_)));
+    }
+
+    #[cfg(feature = "external-pdf-page")]
+    #[test]
+    fn raster_pdf_back_is_local_even_for_a_single_page() {
+        use crate::reader::RenderScope;
+        let mailbox = Arc::new(Mutex::new(None));
+        let (work, _jobs) = sync_channel(1);
+        check_visible_pdf_back("Back", |shell| {
+            let mut owner = PlatformOwner::new().unwrap();
+            let ticket = dispatched(&mut owner);
+            let mut page = PdfPage::new(ticket, RenderScope { document: 1, lease: 1, generation: 0 }, 1).unwrap();
+            page.set_viewport(640, 920, 1.0);
+            shell.route = crate::Route::External(Flow(Ok(Live {
+                #[cfg(feature = "external-pdf-zoom")]
+                zoom: Default::default(),
+                #[cfg(feature = "managed-document-editor")]
+                incoming: None,
+                owner, recent: Recent::Done, phase: Phase::Pdf(ticket, Box::new(page)),
+                work: work.clone(), replies: Arc::downgrade(&mailbox), stop: Arc::default(),
+            })));
+        });
+    }
+
     #[cfg(feature = "external-pdf-page")]
     #[test]
     fn only_current_pdf_open_dispatches_page_zero_on_the_same_wake() {
@@ -855,9 +906,8 @@ mod tests {
         page.set_viewport(1144, 1092, 2.0);
         let a = page.take_request().unwrap();
         page.finish_idle(Err((a, "A failed.")));
-        let back = ActionId(9);
         let bounds = native_ui::IRect::new(0, 0, 1144, 1092);
-        let old = page.with_node(back, bounds, 2.0, 1.0, retry_button).unwrap();
+        let old = page.with_node(bounds, 2.0, 1.0, retry_button).unwrap();
         let mailbox = Arc::new(Mutex::new(None));
         let (work, jobs) = sync_channel(1);
         let mut flow = Flow(Ok(Live {
@@ -871,7 +921,7 @@ mod tests {
         let Work::Render(b) = jobs.try_recv().unwrap() else { panic!("expected render") };
         *mailbox.lock().unwrap() = Some(Reply::Rendered(b, Err("B failed.")));
         assert!(matches!(flow.ready(), Progress::Changed));
-        let current = flow.with_pdf(back, bounds, 2.0, 1.0, retry_button).ok().flatten().unwrap();
+        let current = flow.with_pdf(bounds, 2.0, 1.0, retry_button).ok().flatten().unwrap();
         assert_ne!(old, current);
         assert!(!flow.navigate(old));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
@@ -1175,7 +1225,7 @@ mod tests {
     #[test]
     fn late_stock_pager_cannot_change_demand_before_fit_is_restored() {
         use crate::reader::RenderScope;
-        use native_ui::dsl::{ActionId, Content};
+        use native_ui::dsl::Content;
         use std::sync::mpsc::TryRecvError;
 
         let mut owner = PlatformOwner::new().unwrap();
@@ -1195,7 +1245,7 @@ mod tests {
         let Work::Render(base) = jobs.try_recv().unwrap() else { panic!("expected base render") };
         assert_eq!((base.document, base.page), (document, 1));
         let bounds = native_ui::IRect::new(0, 0, 1144, 1092);
-        let [prev, next] = flow.with_pdf(ActionId(9), bounds, 2.0, 1.0, |root| {
+        let [prev, next] = flow.with_pdf(bounds, 2.0, 1.0, |root| {
             let Content::Frame { children } = &root.content else { panic!("expected stock PDF frame") };
             ["Previous", "Next"].map(|name| children.iter().find_map(|n| match n.content {
                 Content::Button { label, enabled: true, action, .. } if label == name => Some(action),

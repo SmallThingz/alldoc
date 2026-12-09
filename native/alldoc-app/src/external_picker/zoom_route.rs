@@ -204,7 +204,7 @@ impl ZoomRoute {
     }
 
     // Return None only if this projection never consumed the frame callback.
-    pub(super) fn view<E>(&self, page:&PdfPage, bounds:IRect, density:f32, font:f32, back:ActionId,
+    pub(super) fn view<E>(&self, page:&PdfPage, bounds:IRect, density:f32, font:f32,
         draw: impl FnOnce(&Node<'_>)->Result<(),E>) -> Option<Result<(),E>> {
         let (gate,wake) = self.host.as_ref()?;
         let previous = self.offered.take();
@@ -229,7 +229,7 @@ impl ZoomRoute {
                 }
             };
             let offered = Offer {source:v.req.source, layout:v.layout, block:v.block, mask};
-            return Some(v.layout.with_node(back, ZoomActions { fit:v.block.id(1),pan }, stage,
+            return Some(v.layout.with_node(page.home, ZoomActions { fit:v.block.id(1),pan }, stage,
                 Node::android_bitmap, |root| {
                     let offered = offered.declared(root);
                     let submitted = gate.present(root,actual,wait,Some(wake),|| draw(root));
@@ -244,13 +244,13 @@ impl ZoomRoute {
             // contains a crop. Do not declare an image before the blank barrier.
             let h = bounds.bottom.clamp(0, (56.0*density).max(1.0) as i32);
             let kids = [
-                ui!(button(IRect::new(0,0,bounds.right,h), None, "Back",back,true)),
+                ui!(button(IRect::new(0,0,bounds.right,h), None, "Back",page.home,true)),
                 ui!(text(IRect::new(0,h,bounds.right,bounds.bottom), None, "Returning to fit page…")),
             ];
             let n=ui!(frame(bounds,None,&kids));
             return Some(gate.present(&n,None,None,Some(wake),||draw(&n)).unwrap_or(Ok(())));
         }
-        Some(page.with_node(back,bounds,density,font,|root| {
+        Some(page.with_node(bounds,density,font,|root| {
             let entry = if !self.blocks_base() && let (Some(source), Some(layout)) = (page.zoom_source(),layout)
                 && layout.measure(source, ZoomPose::CENTER).is_some()
                 && let Some(slot) = fit_entry(root,layout)

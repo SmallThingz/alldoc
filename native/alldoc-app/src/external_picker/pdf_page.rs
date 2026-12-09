@@ -497,9 +497,7 @@ impl<I> PdfPage<I> {
         let (placed, retry_bounds) = match (retry, corner) {
             (_, Some(corner)) => (full, corner),
             (Some(_), None) => {
-                let density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
-                let touch = ((48.0 * density).round() as i32).max(1);
-                let row = touch.min(if visible.is_some() { height / 2 + height % 2 } else { height });
+                let row = size.retry_height().min(if visible.is_some() { height / 2 + height % 2 } else { height });
                 (fit(height - row), IRect::new(0, height - row, width, height))
             }
             (None, _) => (full, IRect::new(0, 0, 0, 0)),
@@ -554,7 +552,15 @@ impl<I> PdfPage<I> {
         let children = if let Some(image) = leaf {
             both = [image, slot]; &both[..]
         } else { std::slice::from_ref(&slot) };
-        self.layout.with_body_node(text, actions, ReaderPalette::Inherit,
+        // Keep the same status widget on ordinary Fit frames, including an empty
+        // Ready status. A render failure must not drop the live failure reason
+        // merely because Back, the pager and Retry fit their normal slots.
+        self.layout.with_status_and_body(text, actions, ReaderPalette::Inherit, |text| {
+            #[cfg(feature = "managed-document-editor")]
+            { Content::AndroidPoliteStatus { text } }
+            #[cfg(not(feature = "managed-document-editor"))]
+            { Content::Text { text } }
+        },
             |bounds, _| ui!(frame(bounds, None, children)), submit)
     }
 
@@ -1308,6 +1314,34 @@ mod tests {
     }
 
     #[test]
+    fn roomy_error_keeps_the_stock_slots_when_retry_needs_a_taller_row() {
+        for (density, font) in [(1.0, 1.5), (1.3, 1.0)] {
+            let bounds = IRect::new(0, 0, 900, 1050);
+            let mut page = reader_with_count::<u8>(2);
+            page.configure_viewport(bounds.right, bounds.bottom, density, font);
+            let request = page.take_request().unwrap();
+            assert_eq!(page.finish_idle(Err((request, "Render failed."))), Completion::Failed);
+            page.with_preview(bounds, density, font, |_, _| panic!("no page was rendered"), |root| {
+                let Content::Frame { children: [back, title, notice, body, _, next] } = root.content
+                    else { panic!("a full-sized Retry fits the normal Reader layout"); };
+                assert!(matches!(back.content, Content::Button { label: "Back", .. }));
+                assert!(matches!(title.content, Content::Text { text: "PDF" }));
+                assert_eq!(body.bounds, page.layout.body_bounds());
+                assert!(matches!(next.content, Content::Button { label: "Next", enabled: true, .. }));
+                let Content::Frame { children: [slot] } = body.content else { panic!("Retry slot"); };
+                let Content::PassThroughFrame { children: [button] } = slot.content else { panic!("Retry target"); };
+                assert!(matches!(button.content, Content::Button { label: "Retry page 1", enabled: true, action, .. }
+                    if Some(action) == page.retry_action()));
+                assert!(ErrorSizing::new(density, font, 1).fits_retry(slot.bounds));
+                assert_eq!(slot.bounds.bottom, body.bounds.bottom - body.bounds.top);
+                #[cfg(feature = "managed-document-editor")]
+                assert!(matches!(notice.content, Content::AndroidPoliteStatus { text: "Could not load page 1: Render failed." }));
+                assert!(notice.bounds.bottom <= body.bounds.top);
+            });
+        }
+    }
+
+    #[test]
     fn failed_page_exposes_stock_retry_reason_and_both_navigation_actions() {
         use native_ui::dsl::Content;
         fn visible(node: &Node<'_>, label: &str, action: Option<ActionId>) -> bool {
@@ -1315,6 +1349,8 @@ mod tests {
                 Content::Button { label: name, action: id, enabled: true, .. } =>
                     action == Some(id) && name == label && node.bounds.right > node.bounds.left
                         && node.bounds.bottom > node.bounds.top,
+                #[cfg(feature = "managed-document-editor")]
+                Content::AndroidPoliteStatus { text } => action.is_none() && text == label,
                 Content::Text { text } => action.is_none() && text == label,
                 Content::Frame { children } => children.iter().any(|child| visible(child, label, action)),
                 _ => false,

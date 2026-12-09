@@ -367,7 +367,7 @@ fn measure_fit_entry(root: &Node<'_>, minimum: (i32, i32), compact_text_px: i32)
     let header = [back.bounds, scope.bounds, status.bounds];
     if !header.into_iter().all(|r| inside(root.bounds, r))
         || !matches!(back.content, Content::Button { label: "Back", enabled: true, .. })
-        || !matches!(status.content, Content::Text { text: "" })
+        || fit_status(status) != Some("")
     { return None; }
     let (w, h) = minimum;
     let left_inset = back.bounds.left.checked_sub(root.bounds.left)?;
@@ -433,13 +433,22 @@ fn entry_free(root: &Node<'_>, slot: IRect) -> bool {
         && matches!(&root.content, Content::Frame { children } if children.iter().all(|n| !overlap(n.bounds, slot)))
 }
 
+fn fit_status<'a>(node: &Node<'a>) -> Option<&'a str> {
+    match node.content {
+        Content::Text { text } => Some(text),
+        #[cfg(feature = "managed-document-editor")]
+        Content::AndroidPoliteStatus { text } => Some(text),
+        _ => None,
+    }
+}
+
 fn stock_fit_children<'a>(root: &Node<'a>) -> Option<&'a [Node<'a>; 6]> {
     let Content::Frame { children } = &root.content else { return None; };
     let stock: &[Node<'a>; 6] = (*children).try_into().ok()?;
     let [back, scope, status, body, previous, next] = stock;
     (matches!(back.content, Content::Button { label: "Back", .. })
         && matches!(scope.content, Content::Text { .. })
-        && matches!(status.content, Content::Text { .. })
+        && fit_status(status).is_some()
         && matches!(body.content, Content::Frame { .. })
         && matches!(previous.content, Content::Button { .. })
         && matches!(next.content, Content::Button { .. })).then_some(stock)
@@ -449,6 +458,8 @@ fn borrow_stock_fit<'a>(node: &Node<'a>) -> Node<'a> {
     let content = match node.content {
         Content::Frame { children } => Content::Frame { children },
         Content::Text { text } => Content::Text { text },
+        #[cfg(feature = "managed-document-editor")]
+        Content::AndroidPoliteStatus { text } => Content::AndroidPoliteStatus { text },
         Content::Button { label_layout, label, action, enabled } =>
             Content::Button { label_layout, label, action, enabled },
         _ => unreachable!("canonical stock Fit declarations were checked"),

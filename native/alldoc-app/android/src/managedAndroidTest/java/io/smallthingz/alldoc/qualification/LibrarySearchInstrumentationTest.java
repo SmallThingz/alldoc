@@ -836,6 +836,40 @@ public final class LibrarySearchInstrumentationTest {
         return (y, row) -> bitmap.getPixels(row, 0, w, 0, y, w, 1);
     }
 
+    /** Owner-prearranged roomy viewport at 1.5x text; never change the device font setting. */
+    @Test public void largeTextFitFailureKeepsThePagerAndFullRetryTarget() throws Exception {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.roomyLargeTextDividerPdfRow");
+        org.junit.Assume.assumeTrue("requires the indexed divider in the large-text fixture", row != null);
+        assertFalse(row.isEmpty());
+        final String reason = "Could not load page 1: Invalid PDF page.";
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
+            awaitServiceVisibleFailure(window, reason);
+            whenVisible(window, Button.class, b -> "Retry page 1".contentEquals(b.getText()) && b.isEnabled(), retry -> {
+                View root = retry.getRootView();
+                float density = retry.getResources().getDisplayMetrics().density;
+                float font = retry.getResources().getConfiguration().fontScale;
+                assertEquals("fixture text scale", 1.5f, font, 0.01f);
+                assertTrue(retry.getHeight() >= (int) Math.ceil((24.0 * font + 16.0) * density));
+                assertNotNull("ordinary Fit title", find(root, android.widget.TextView.class,
+                        v -> "PDF".contentEquals(v.getText())));
+                Button next = find(root, Button.class, b -> "Next".contentEquals(b.getText()));
+                assertNotNull(next);
+                android.graphics.Rect action = new android.graphics.Rect(), pager = new android.graphics.Rect();
+                assertTrue(retry.getGlobalVisibleRect(action) && next.getGlobalVisibleRect(pager));
+                assertEquals("Retry is fully visible", retry.getHeight(), action.height());
+                assertTrue("pager remains below the failed page", action.bottom <= pager.top);
+            });
+            activateReaderButtonFromKeyboard(window, "Next");
+            int[] side = new int[1];
+            whenVisible(window, ImageView.class, LibrarySearchInstrumentationTest::dividerFitsBody,
+                    image -> side[0] = image.getWidth());
+            Bitmap expected = renderStockDivider(side[0]);
+            try { assertDividerFrame(window, expected); } finally { expected.recycle(); }
+        }
+    }
+
     /** Same preindexed divider and resizable Activity as the pager-focus case. */
     @Test public void collapsedPdfErrorKeepsReasonOnOneAccessibleAction() throws Exception {
         String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.resizableDividerPdfRow");

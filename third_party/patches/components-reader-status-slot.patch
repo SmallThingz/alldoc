@@ -1,0 +1,60 @@
+diff --git a/app/alldoc/common/reader.rs b/app/alldoc/common/reader.rs
+index e23c362fef50..aff50d85c5fa 100644
+--- a/app/alldoc/common/reader.rs
++++ b/app/alldoc/common/reader.rs
+@@ -1,5 +1,5 @@
+ use native_ui::{
+-    dsl::{ActionId, Node},
++    dsl::{ActionId, Content, Node},
+     ui, IRect, Theme,
+ };
+
+@@ -139,7 +139,7 @@
+         body: impl FnOnce(IRect, &'a str) -> Node<'a>,
+         submit: impl FnOnce(&Node<'_>) -> R,
+     ) -> R {
+-        self.layout.with_body_and_sections(text, actions, palette, self.sections, body, submit)
++        self.layout.with_body_and_sections(text, actions, palette, self.sections, Content::Text { text: text.status }, body, submit)
+     }
+ }
+
+@@ -333,7 +333,21 @@
+         body: impl FnOnce(IRect, &'a str) -> Node<'a>,
+         submit: impl FnOnce(&Node<'_>) -> R,
+     ) -> R {
+-        self.with_body_and_sections(text, actions, palette, None, body, submit)
++        self.with_status_and_body(text, actions, palette, |text| Content::Text { text }, body, submit)
++    }
++
++    /// Keep the normal reading order and slot geometry while the host supplies
++    /// status semantics (for example a polite Android live region) and body.
++    pub fn with_status_and_body<'a, R>(
++        &self,
++        text: ReaderText<'a>,
++        actions: ReaderActions<'a>,
++        palette: ReaderPalette<'_>,
++        status: impl FnOnce(&'a str) -> Content<'a>,
++        body: impl FnOnce(IRect, &'a str) -> Node<'a>,
++        submit: impl FnOnce(&Node<'_>) -> R,
++    ) -> R {
++        self.with_body_and_sections(text, actions, palette, None, status(text.status), body, submit)
+     }
+
+     fn with_body_and_sections<'a, R>(
+@@ -342,6 +356,7 @@
+         actions: ReaderActions<'a>,
+         palette: ReaderPalette<'_>,
+         sections: Option<SectionButtons<'_>>,
++        status: Content<'a>,
+         body: impl FnOnce(IRect, &'a str) -> Node<'a>,
+         submit: impl FnOnce(&Node<'_>) -> R,
+     ) -> R {
+@@ -354,7 +369,7 @@
+         let [back, scope, status] = [
+             actions.back.node(self.back),
+             ui!(text(self.scope, None, text.scope)),
+-            ui!(text(self.status, None, text.status)),
++            Node { bounds: self.status, background: None, content: status },
+         ];
+         let sections = sections.map(|s| [s.paging.previous.node(s.previous), s.paging.next.node(s.next)]);
+         let blocks = actions.paging.map(|p| [p.previous.node(self.previous), p.next.node(self.next)]);

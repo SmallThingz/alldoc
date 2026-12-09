@@ -642,6 +642,27 @@
           }
         }
       ]
+    },
+    {
+      "path": "third_party/patches/components-reader-status-slot.patch",
+      "sha256": "a073a95b4aec36cfe3d6b87605cdb5333d34c538ede7361d1ca9eb68dedf2698",
+      "tree": "d03a9b7b6a21f267d5113770bf17be5633be2c67",
+      "files": [
+        {
+          "path": "app/alldoc/common/reader.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "049df2fe8a1213be1e76dc4ad25126f73a31d9dbc7bf019eb4852474a04486b1",
+            "git_blob": "e23c362fef50f9a8636cbb0eee58b6f308806419",
+            "bytes": 34584
+          },
+          "post": {
+            "sha256": "b4c0eb717cdfcba145557f00907e134ae68f1a89347ce4908952d5c327ef56de",
+            "git_blob": "aff50d85c5fa190061a3bb10b56ae48e0e0291bd",
+            "bytes": 35293
+          }
+        }
+      ]
     }
   ]
 }

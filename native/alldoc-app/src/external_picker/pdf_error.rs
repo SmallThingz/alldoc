@@ -21,6 +21,7 @@ impl ErrorSizing {
     // These are stock layout budgets, not a glyph measurement or a guarantee
     // of native wrapping, theme padding, or accessibility-focus behavior.
     fn button(self) -> i64 { self.px(48.0).max(self.px(24.0 * self.font + 16.0)) }
+    pub(super) fn retry_height(self) -> i32 { self.button() as i32 }
     fn back(self) -> i64 { self.px(48.0).max(self.px(32.0 * self.font + 32.0)) }
     fn action(self) -> i64 { self.px(72.0 * self.font + 32.0) }
     fn retry(self) -> i64 { self.px((72.0 + 9.0 * f64::from(self.extra_digits)) * self.font + 32.0) }

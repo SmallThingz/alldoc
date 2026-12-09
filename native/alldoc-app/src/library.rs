@@ -1427,7 +1427,7 @@ impl Home {
         }
         #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
         if let Some(indexed) = &self.indexed && self.tab == Tab::Library && self.open_menu.is_none() {
-            self.project_indexed_page(indexed, &mut scene, top, content_end, row, bounds);
+            self.project_indexed_page(indexed, &mut scene, top, content_end, row, (density, font), bounds);
             self.last_scene.set(scene.first_action.0);
             self.next_action.set(scene.first_action.0 + scene.actions.len() as u32);
             return scene;
@@ -1513,7 +1513,7 @@ impl Home {
 
     #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
     fn project_indexed_page(&self, indexed: &IndexedPages, scene: &mut Scene, mut top: i32,
-        end: i32, row: i32, bounds: impl Fn(i32) -> IRect) {
+        end: i32, row: i32, scale: (f32, f32), bounds: impl Fn(i32) -> IRect) {
         if end.saturating_sub(top) < row { return; }
         if self.filter_status != FilterStatus::Ready {
             scene.text(bounds(top), if self.filter_status == FilterStatus::Loading {
@@ -1526,7 +1526,28 @@ impl Home {
             scene.text(bounds(top), "More space is needed to browse documents.".into());
             return;
         }
-        let limit = (slots - 1).min(48);
+        // Stock compact Library uses a 96dp minimum card, a 16dp item decoration,
+        // and separately rounded collection (10dp) and item (6dp) side insets.
+        // Keep the pager/retry action reachable even below the stock minimum.
+        let (density, font) = scale;
+        let density = Density::new(home_density(density));
+        let px = |dp| density.round_dp_to_px(Dp::new(dp));
+        let budget = end - top - row;
+        let card = px(96.0).max(row).min(budget);
+        let gap = px(16.0);
+        let width = scene.bounds.right;
+        let (padding, item_inset) = (px(10.0), px(6.0));
+        let side = (padding + item_inset).min((width - px(48.0)).max(0) / 2);
+        // Use the stock compactRowColumns threshold: reserve the cover and
+        // padding, then room for fourteen title ems at the actual font scale.
+        let font = if font.is_finite() && font > 0.0 { font } else { 1.0 };
+        let title = self.fonts.borrow_mut().for_scale(font).sp_to_px(Sp::new(16.0), density);
+        let minimum = px(320.0).max(px(96.0).saturating_add((14.0 * title).round() as i32)).max(1);
+        let span = (width - 2 * padding).max(0) / 2;
+        let paired = span - 2 * item_inset >= minimum;
+        let columns = if paired { 2 } else { 1 };
+        let visible_rows = 1 + (budget - card) / (card + gap);
+        let limit = ((visible_rows.min(48) as usize) * columns).min(48);
         let cursor = &self.page[Tab::Library as usize];
         let page = match cursor.get() {
             ResultCursor::Page(page) => {
@@ -1573,12 +1594,22 @@ impl Home {
                 let first_row = top;
                 if leading_retry { top += row; }
                 for (index, label) in result.labels.iter().enumerate() {
-                    let slot = scene.button(bounds(top), label.caption.clone(), HomeAction::OpenIndexed { generation: result.generation, index });
+                    if index != 0 && index % columns == 0 { top += card + gap; }
+                    let (left, right) = if paired {
+                        let start = padding + (index % columns) as i32 * span;
+                        let (l, r) = (start + item_inset, start + span - item_inset);
+                        if scene.direction == LayoutDirection::RightToLeft { (width - r, width - l) } else { (l, r) }
+                    } else { (side, width - side) };
+                    let rect = IRect::new(left, top, right, top + card);
+                    let slot = scene.button(rect, label.caption.clone(), HomeAction::OpenIndexed { generation: result.generation, index });
                     #[cfg(feature = "managed-document-editor")]
                     scene.row_names.push((slot, label.name.clone()));
                     #[cfg(not(feature = "managed-document-editor"))]
                     let _ = slot;
-                    top += row;
+                }
+                if !result.labels.is_empty() {
+                    top += card;
+                    if !leading_retry { top += gap.min((end - row - top).max(0)); }
                 }
                 if shown != &key {
                     let forward = key.offset > shown.offset;
@@ -2262,6 +2293,75 @@ mod tests {
     }
 
     #[test]
+    fn indexed_document_cards_follow_compact_library_spacing_without_clipping_the_pager() {
+        // The landscape fixture is 421dpi; the two horizontal insets round independently.
+        // The second density would produce the wrong side inset if rounded as a single 16dp.
+        for (width, height, density, font, side, card, gap) in [
+            (947, 632, 421.0 / 160.0, 2.0, 42, 253, 42),
+            (401, 900, 1.25, 1.0, 21, 120, 20),
+            (24, 28, 2.0, 2.0, 0, 12, 32),
+        ] {
+            for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+                let mut home = Home::session(true);
+                home.indexed = Some(IndexedPages::default());
+                home.reduce(HomeAction::SelectTab(Tab::Library));
+                let draw = |h: &Home| h.window_scene(width, height, density, font, direction, &[]);
+                let query = draw(&home).page_query.unwrap();
+                let limit = query.limit;
+                home.finish_indexed_page(query, Ok(Page {
+                    generation: 5, labels: (0..limit).map(|_| "Same.pptx".into()).collect(), more: true,
+                }));
+                let ready = draw(&home);
+                let docs: Vec<_> = ready.parts.iter().filter(|p| p.label == "Same.pptx").collect();
+                assert_eq!(docs.len(), limit);
+                let (pager, _, next) = ready.pager.unwrap();
+                assert!(next && pager.bottom <= ready.dock.unwrap().1);
+                for doc in &docs {
+                    assert_eq!((doc.bounds.left, doc.bounds.right), (side, width as i32 - side));
+                    assert_eq!(doc.bounds.bottom - doc.bounds.top, card);
+                    assert!(doc.bounds.bottom <= pager.top);
+                }
+                for pair in docs.windows(2) { assert_eq!(pair[1].bounds.top - pair[0].bounds.bottom, gap); }
+                assert_eq!(home.activate(&ready, docs.last().unwrap().action.unwrap()),
+                    Some(HomeEffect::OpenIndexed { generation: 5, index: limit - 1 }));
+            }
+        }
+    }
+
+    #[test]
+    fn compact_library_spans_follow_title_size_and_logical_reading_order() {
+        // 320dp per cell, plus 2*10dp collection padding and 4*6dp decoration.
+        for (width, font, two) in [(683, 1.0, false), (684, 1.0, true),
+            (685, 1.0, true), (685, 2.0, false), (1401, 2.0, true)] {
+            for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+                let mut home = Home::session(true);
+                home.indexed = Some(IndexedPages::default());
+                home.reduce(HomeAction::SelectTab(Tab::Library));
+                let draw = |home: &Home| home.window_scene(width, 1080, 1.0, font, direction, &[]);
+                let key = draw(&home).page_query.unwrap();
+                assert!(key.limit >= 3);
+                home.finish_indexed_page(key, Ok(Page { generation: 3, more: false,
+                    labels: vec!["First".into(), "Second".into(), "Third".into()] }));
+                let ready = draw(&home);
+                let rect = |s| ready.parts.iter().find(|p| p.label == s).unwrap().bounds;
+                let (a, b, c) = (rect("First"), rect("Second"), rect("Third"));
+                if two {
+                    assert_eq!((a.top, a.bottom), (b.top, b.bottom));
+                    assert_eq!(a.left < b.left, direction == LayoutDirection::LeftToRight);
+                    assert_eq!((a.left - b.right).max(b.left - a.right), 12);
+                    assert_eq!((c.left, c.right), (a.left, a.right));
+                    assert_eq!(c.top - a.bottom, 16);
+                } else {
+                    assert_eq!((a.left, a.right), (b.left, b.right));
+                    assert_eq!(b.top - a.bottom, 16);
+                }
+                assert_eq!(home.activate(&ready, control(&ready, "Second")),
+                    Some(HomeEffect::OpenIndexed { generation: 3, index: 1 }));
+            }
+        }
+    }
+
+    #[test]
     fn indexed_recovery_uses_the_original_directional_pager_slots() {
         for (w, h) in [(280, 480), (440, 900)] {
             for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
@@ -2272,8 +2372,8 @@ mod tests {
                 let draw = |home: &Home| home.window_scene(w, h, 1.0, 1.0, direction, &[]);
                 let first = draw(&home).page_query.unwrap();
                 let page = |name: &str| {
-                    let mut labels = vec![name.to_owned()];
-                    labels.extend((1..first.limit).map(|i| format!("Row {i}")));
+                    let mut labels = vec![PageLabel::from(name)];
+                    labels.extend((1..first.limit).map(|i| PageLabel::from(format!("Row {i}").as_str())));
                     Ok(Page { generation: 3, labels, more: true })
                 };
                 home.finish_indexed_page(first.clone(), page("First.rtf"));
@@ -2354,7 +2454,7 @@ mod tests {
         home.reduce(HomeAction::SelectTab(Tab::Library));
         let wide = draw(&home).page_query.unwrap();
         let documents = |start: usize, count: usize| (start..start + count)
-            .map(|i| format!("Document {i}")).collect::<Vec<_>>();
+            .map(|i| PageLabel::from(format!("Document {i}").as_str())).collect::<Vec<_>>();
         let rank = wide.limit - 1;
         home.finish_indexed_page(wide.clone(), Ok(Page {
             generation: 11, labels: documents(0, wide.limit), more: true,
@@ -2589,7 +2689,15 @@ mod tests {
         home.activate(&ready, next);
         let second = draw(&home);
         assert_eq!(second.page_query.as_ref().unwrap().offset, key.limit);
-        assert!(!labels(&second).contains(&"Report 0"));
+        // Pending adjacent windows keep the settled rows. They are replaced only
+        // when the successor page actually arrives, never by its request alone.
+        assert!(labels(&second).contains(&"Report 0"));
+        home.finish_indexed_page(second.page_query.clone().unwrap(), Ok(Page {
+            generation: 8, labels: vec!["Second page".into()], more: false,
+        }));
+        let settled = draw(&home);
+        assert!(labels(&settled).contains(&"Second page"));
+        assert!(!labels(&settled).contains(&"Report 0"));
         assert!(home.activate(&ready, next).is_none());
         home.reduce(HomeAction::SetQuery("invoice".into()));
         home.reduce(HomeAction::SetSort(Sort::NameAsc));

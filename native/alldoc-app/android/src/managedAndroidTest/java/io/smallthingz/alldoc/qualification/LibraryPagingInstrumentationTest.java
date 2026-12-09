@@ -114,6 +114,7 @@ public final class LibraryPagingInstrumentationTest {
             assertEquals("truncated caption", caption.length(), layout.getLineVisibleEnd(lines - 1));
             Rect clip = new Rect();
             assertTrue(row.getLocalVisibleRect(clip));
+            Rect visibleRow = new Rect(clip);
             // Both rectangles use the widget's scrolled local coordinates.
             assertTrue(clip.intersect(row.getScrollX() + row.getCompoundPaddingLeft(),
                     row.getScrollY() + row.getCompoundPaddingTop(),
@@ -132,6 +133,13 @@ public final class LibraryPagingInstrumentationTest {
                 captionBox.union(line);
             }
             captionBox.offset(window[0] - row.getScrollX(), window[1] - row.getScrollY());
+            visibleRow.offset(window[0] - row.getScrollX(), window[1] - row.getScrollY());
+            sample.putParcelable("alldoc.library.rowVisibleInWindow", visibleRow);
+            sample.putParcelable("alldoc.library.rowInWindow", new Rect(window[0], window[1],
+                    window[0] + row.getWidth(), window[1] + row.getHeight()));
+            root.getLocationInWindow(window);
+            sample.putIntArray("alldoc.library.contentOriginInWindow", window);
+            sample.putInt("alldoc.library.layoutDirection", root.getLayoutDirection());
             AccessibilityNodeInfo node = row.createAccessibilityNodeInfo();
             try {
                 assertTrue(node.isFocused() && node.isVisibleToUser() && node.isClickable() && node.isEnabled());

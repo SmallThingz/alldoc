@@ -121,13 +121,13 @@ public final class LibrarySearchInstrumentationTest {
     @Test public void reopenedBundledGuideSupportsKeyboardPagingAndExposesTheCurrentText() {
         try (ActivityScenario<Activity> window = launchHome()) {
             for (int visit = 0; visit < 2; visit++) {
-                button(window, "Open Office guide example", b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+                activateGuideButtonFromKeyboard(window, "Open Office guide example");
                 guideText(window, "AllDoc field guide");
                 activateGuideButtonFromKeyboard(window, "Next text");
                 guideText(window, "Normal view scrolls");
                 activateGuideButtonFromKeyboard(window, "Previous text");
                 guideText(window, "AllDoc field guide");
-                button(window, "Back to Home", b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+                activateGuideButtonFromKeyboard(window, "Back to Home");
             }
             button(window, "Open Office guide example", b -> assertTrue(b.hasWindowFocus()));
         }
@@ -145,12 +145,40 @@ public final class LibrarySearchInstrumentationTest {
         });
     }
 
-    private static void activateGuideButtonFromKeyboard(ActivityScenario<Activity> window, String name) {
+    // Traverse the real window. Direct requestFocus/performClick would let an unreachable
+    // control pass. Bound the search by this window's focusable population, not a fixed tab order.
+    private static void tabToGuideButton(ActivityScenario<Activity> window, String name) {
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        int[] budget = new int[1];
         button(window, name, b -> {
-            assertTrue(b.isEnabled() && b.hasWindowFocus() && b.requestFocusFromTouch() && b.isFocused());
+            assertTrue(b.hasWindowFocus() && b.isShown() && b.isEnabled() && b.isFocusable());
+            // Include keyboard targets even when the first Tab exits touch mode.
+            java.util.ArrayList<View> targets = new java.util.ArrayList<>();
+            b.getRootView().addFocusables(targets, View.FOCUS_FORWARD, View.FOCUSABLES_ALL);
+            budget[0] = targets.size() + 2;
+        });
+        AtomicBoolean reached = new AtomicBoolean();
+        while (true) {
+            window.onActivity(activity -> {
+                assertTrue("guide window lost focus", activity.hasWindowFocus());
+                View current = activity.getCurrentFocus();
+                reached.set(current instanceof Button && current.isShown() && current.isEnabled()
+                        && name.contentEquals(((Button) current).getText()));
+            });
+            if (reached.get()) return;
+            assertTrue("Tab traversal could not reach " + name, budget[0]-- > 0);
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
+            runner.waitForIdleSync();
+        }
+    }
+
+    private static void activateGuideButtonFromKeyboard(ActivityScenario<Activity> window, String name) {
+        tabToGuideButton(window, name);
+        button(window, name, b -> {
+            assertTrue(b.hasWindowFocus() && b.getRootView().findFocus() == b);
             AccessibilityNodeInfo node = b.createAccessibilityNodeInfo();
             try {
-                assertTrue(node.isEnabled() && node.isFocused());
+                assertTrue(node.isVisibleToUser() && node.isEnabled() && node.isFocused());
                 assertTrue(node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
             } finally { node.recycle(); }
         });

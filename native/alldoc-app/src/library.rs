@@ -2073,9 +2073,10 @@ impl Scene {
             let content = match part.action {
                 Some(action) => {
                     let item = &self.actions[(action.0 - self.first_action.0) as usize];
-                    let is_menu = matches!(item, HomeAction::ShowFilters | HomeAction::ShowSort);
+                    // Narrow dock slots can fit the selected state on a second line.
+                    let wrap = matches!(item, HomeAction::SelectTab(_) | HomeAction::ShowFilters | HomeAction::ShowSort);
                     Content::Button {
-                        label_layout: if is_menu { ButtonLabelLayout::Wrap } else { ButtonLabelLayout::PlatformDefault },
+                        label_layout: if wrap { ButtonLabelLayout::Wrap } else { ButtonLabelLayout::PlatformDefault },
                         label: &part.label, action, enabled: self.type_controls_ready || !item.uses_type_controls(),
                     }
                 }

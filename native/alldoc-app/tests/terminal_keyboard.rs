@@ -121,3 +121,48 @@ fn library_shows_the_full_sort_caption_in_terminal_cells() {
         }
     }
 }
+
+#[test]
+fn selected_home_tab_paints_its_whole_state_inside_the_dock() {
+    use alldoc_app::terminal_app::TerminalApp;
+    use native_ui::{IRect, RenderTarget, app::WindowMetrics};
+    fn slot(node: &Node<'_>, x: i32, y: i32, wanted: &str) -> Option<IRect> {
+        let r = node.bounds;
+        match node.content {
+            Content::Button { label, .. } if label == wanted => Some(IRect::new(
+                x + r.left, y + r.top, x + r.right, y + r.bottom)),
+            Content::Frame { children } => children.iter().find_map(|n| slot(n, x + r.left, y + r.top, wanted)),
+            _ => None,
+        }
+    }
+    for columns in [45, 80] {
+        let metrics = TerminalMetrics::default();
+        let mut surface = TerminalSurface::new(columns, 40, metrics, TerminalTheme::default()).unwrap();
+        let bounds = surface.viewport();
+        let mut app = TerminalApp::default();
+        app.update(AppEvent::Opened(WindowMetrics::new(bounds.right as u32, bounds.bottom as u32)));
+        for (index, title) in ["Recents", "Library", "Folders"].into_iter().enumerate() {
+            if index != 0 {
+                let id = app.with_node(|root| button(root, title)).flatten().unwrap();
+                app.update(AppEvent::Action(id));
+            }
+            let label = format!("{title} (selected)");
+            let cells = app.with_node(|root| {
+                let rect = slot(root, 0, 0, &label).expect("selected tab");
+                surface.render(root).unwrap();
+                metrics.cell_bounds(rect)
+            }).unwrap();
+            surface.present(&mut std::io::sink()).unwrap();
+            let mut row = String::new();
+            let mut words = Vec::new();
+            for y in cells.top..cells.bottom {
+                assert!(surface.row_text(y as u16, &mut row));
+                // The tab bar has only ASCII captions.
+                let segment: String = row.chars().skip(cells.left as usize)
+                    .take((cells.right - cells.left) as usize).collect();
+                words.extend(segment.split_whitespace().map(str::to_owned));
+            }
+            assert_eq!(words.join(" "), label, "cropped selection in {columns}-column dock");
+        }
+    }
+}

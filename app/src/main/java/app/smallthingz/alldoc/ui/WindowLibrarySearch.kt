@@ -42,7 +42,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private var closed = false
     private var mounted = false
     private var retired = false
-    private var escapeQuery: String? = null
+    private var escapedSinceSample = false
     private var inputRevision = 0L
     private var sampledRevision = 0L
     // Stock keeps editing across ordinary focus traversal, but not across menu dismissal.
@@ -73,13 +73,13 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
             if (focused) observeEditingFocus()
         }
         input.setOnKeyListener { _, code, event ->
-            if (code != KeyEvent.KEYCODE_ESCAPE || event.action != KeyEvent.ACTION_DOWN || !ownsField()) false
+            if (code != KeyEvent.KEYCODE_ESCAPE || event.action != KeyEvent.ACTION_DOWN ||
+                !ownsField() || (editing != true && !input.hasFocus())) false
             else {
-                if (escapeQuery == null) {
-                    escapeQuery = input.text.toString()
-                    cancelKeyboardRequest()
-                    if (!ready.test(2)) retired = true
-                }
+                // Stock ends editing synchronously; later edits still belong to this Editable.
+                escapedSinceSample = true
+                dismissEditing(returnFocus = true)
+                if (ownsField() && !ready.test(1)) retired = true
                 true
             }
         }
@@ -97,7 +97,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     }
 
     private fun observeEditingFocus() {
-        if (editing == true || escapeQuery != null || !input.hasFocus() || !ownsField()) return
+        if (editing == true || !input.hasFocus() || !ownsField()) return
         editing = true
         if (launcher?.parent != null) {
             // Like stock, let TextView finish its first touch using the original layout.
@@ -111,7 +111,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private val watcher = input.doAfterTextChanged {
         inputRevision++
         if (ownsField()) updateLauncher()
-        if (escapeQuery == null && ownsField() && !ready.test(1)) retired = true
+        if (ownsField() && !ready.test(1)) retired = true
     }
     // A later return to this same window is not a new Find activation.
     private val windowFocus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
@@ -278,15 +278,17 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
 
     // Sample both changes on the UI thread. Focus and text share one coalescing wake;
     // equal final text does not mean a held Clear belongs to this edit anymore.
-    fun takeEditingState(): Int {
+    fun takeEditingChanges(): Int {
         if (!ownsField()) return -1
         val focus = if (editing == true || input.hasFocus()) 1 else 0
         val changed = inputRevision != sampledRevision
         sampledRevision = inputRevision
-        return focus or (if (changed) 2 else 0)
+        val escaped = escapedSinceSample
+        escapedSinceSample = false
+        return focus or (if (changed) 2 else 0) or (if (escaped) 4 else 0)
     }
 
-    fun query(): String? = if (ownsField()) escapeQuery ?: input.text.toString() else null
+    fun query(): String? = if (ownsField()) input.text.toString() else null
 
     fun clearWithoutFocus(): Boolean {
         if (!ownsField()) return false
@@ -304,7 +306,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         if (clearWithoutFocus()) focus()
     }
 
-    fun dismissEditing(fromBack: Boolean) {
+    fun dismissEditing(returnFocus: Boolean) {
         if (closed || retired || !visit.isCurrent() || !current()) return
         editing = false
         val request = cancelKeyboardRequest()
@@ -313,7 +315,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
             // Like stock, return keyboard focus only from the owned editor, never
             // from a newer control. Only the actual inline launcher belongs to this
             // binding; do not guess at an SDK Clear button or post a focus request.
-            if (fromBack && !input.isInTouchMode && input.hasWindowFocus() && host.rootView.findFocus() === input) {
+            if (returnFocus && !input.isInTouchMode && input.hasWindowFocus() && host.rootView.findFocus() === input) {
                 updateLauncher(returningFromEditor = true)
                 val target = launcher
                 if (target != null && target.isShown && target.isEnabled && target.isFocusable &&
@@ -342,7 +344,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
 
     private fun focus() {
         val request = cancelKeyboardRequest()
-        if (escapeQuery != null || !canRequestKeyboard()) return
+        if (!canRequestKeyboard()) return
         val previous = host.findFocus()
         input.doOnLayout {
             if (request != focusRequest || !canRequestKeyboard() || (host.findFocus() !== previous && !input.hasFocus())) return@doOnLayout

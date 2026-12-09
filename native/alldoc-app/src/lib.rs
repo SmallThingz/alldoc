@@ -399,12 +399,14 @@ impl Shell {
             _ => false,
         };
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        let mut editing_changed = false;
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         let query = if poll_search {
             match self.poll_search() {
-                Some((editor, Ok(managed_editor::SearchChange::Query { text, editing, text_changed }))) => {
-                    self.observe_search_editing(editor, editing);
+                Some((editor, Ok(managed_editor::SearchChange::Query { text, editing, text_changed, escaped }))) => {
+                    editing_changed = self.observe_search_editing(editor, editing, escaped);
                     if let (AppEvent::Action(action), Route::Home(scene)) = (&event, &self.route)
-                        && scene.superseded_search_header(editor, *action, text_changed) {
+                        && scene.superseded_search_header(editor, *action, text_changed || escaped) {
                         self.home.commit_search(editor, text);
                         self.show_home();
                         return AppChanges::ALL;
@@ -428,7 +430,10 @@ impl Shell {
         {
             self.sync_home_input();
             if matches!(event, AppEvent::Closed) { self.home_drafts = None; self.editor = None; }
-            if self.sync_home_drafts() { self.show_home(); return AppChanges::ALL; }
+            if self.sync_home_drafts() || (editing_changed && changes == AppChanges::NONE && matches!(self.route, Route::Home(_))) {
+                self.show_home();
+                return AppChanges::ALL;
+            }
         }
         changes
     }
@@ -466,7 +471,7 @@ impl Shell {
                 // Sample the last edit before dismissal. Escape, retirement or a newer
                 // editing visit may have superseded the claim since presentation.
                 self.take_search_text();
-                if let Some(field) = &mut self.library_search && field.dismiss_editing(Some(owner)).is_err() {
+                if let Some(field) = &mut self.library_search && field.dismiss_editing(managed_editor::DismissSearch::Back(owner)).is_err() {
                     self.library_search = None;
                 }
             }
@@ -620,7 +625,7 @@ impl Shell {
                     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                     Some(HomeEffect::DismissSearchKeyboard(editor)) => {
                         if let Some(field) = self.library_search.as_mut().filter(|f| f.action == editor)
-                            && field.dismiss_editing(None).is_err() {
+                            && field.dismiss_editing(managed_editor::DismissSearch::Menu).is_err() {
                             self.library_search = None;
                         }
                         self.show_home();

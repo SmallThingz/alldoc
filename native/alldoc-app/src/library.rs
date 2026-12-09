@@ -553,6 +553,12 @@ pub(crate) struct SearchEditing {
 
 #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
 impl SearchEditing {
+    // Escape and refocus may coalesce. The new visit must not inherit the old Back.
+    pub(crate) fn observe(&mut self, active: bool, escaped: bool) -> bool {
+        if escaped { self.set(false); }
+        self.set(active) || escaped
+    }
+
     /// A menu can also cancel a not-yet-focused editor. System Back can only
     /// end the editing visit whose callback was installed on the displayed frame.
     pub(crate) fn begin_dismissal(&mut self, back: Option<std::num::NonZeroU32>) -> bool {
@@ -1911,8 +1917,8 @@ impl Scene {
 
     /// The trailing button is bound to the displayed edit, unlike section-wide Sort or Filter.
     #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
-    pub(crate) fn superseded_search_header(&self, editor: ActionId, action: ActionId, text_changed: bool) -> bool {
-        if !text_changed { return false; }
+    pub(crate) fn superseded_search_header(&self, editor: ActionId, action: ActionId, edit_replaced: bool) -> bool {
+        if !edit_replaced { return false; }
         self.search_control(action).is_some_and(|(owner, command)| owner == editor && match command {
             HomeAction::CloseSearch => true,
             HomeAction::SetQuery(value) => value.is_empty(),
@@ -2798,6 +2804,23 @@ mod tests {
         let sort = control(&typed, "Sort documents · Recently modified");
         assert!(!typed.superseded_search_header(editor, sort, true));
         assert!(!typed.superseded_search_header(editor, close, true)); // retired scene action
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn escape_and_refocus_before_the_wake_retire_only_the_old_back_claim() {
+        let mut editing = SearchEditing::default();
+        assert!(editing.observe(true, false));
+        let first = editing.back.unwrap();
+        // Both inputs occurred in the same retained Editable before the wake ran.
+        assert!(editing.observe(true, true));
+        let next = editing.back.unwrap();
+        assert_ne!(first, next);
+        assert!(!editing.begin_dismissal(Some(first)));
+        assert!(editing.active);
+        assert!(!editing.observe(true, false));
+        assert_eq!(editing.back, Some(next));
+        assert!(editing.begin_dismissal(Some(next)));
     }
 
     #[cfg(feature = "managed-document-editor")]

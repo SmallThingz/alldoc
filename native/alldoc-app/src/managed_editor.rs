@@ -15,6 +15,8 @@ type Stock = smallthingz_native_ui::alldoc::AndroidReaderServices;
 #[cfg(not(feature = "external-pdf-reader"))]
 type Stock = smallthingz_native_ui::saf::DocumentPicker;
 
+pub(crate) enum DismissSearch { Close, Menu, Back(std::num::NonZeroU32) }
+
 pub(crate) struct Services {
     pub(crate) stock: Stock,
     // Registration lifetime, not a process cache. Holding this does not issue a leave proof.

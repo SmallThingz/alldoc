@@ -36,4 +36,4 @@
 -keepclasseswithmembers,includedescriptorclasses class app.smallthingz.alldoc.core.NativeFuzzy { private static native byte[] matchesNative(...); }
 -keep interface app.smallthingz.alldoc.core.NativeFuzzy$Cancellation { boolean isCancelled(); }
 -keepclassmembers class * implements app.smallthingz.alldoc.core.NativeFuzzy$Cancellation { boolean isCancelled(); }
--keep class app.smallthingz.alldoc.ui.WindowLibrarySearch { public int preferredHeight(int,int,boolean); public boolean place(int,int,int,int); public int takeEditingState(); public java.lang.String query(); public void clearAndFocus(); public void dismissEditing(boolean); public boolean clearWithoutFocus(); public void close(); }
+-keep class app.smallthingz.alldoc.ui.WindowLibrarySearch { public int preferredHeight(int,int,boolean); public boolean place(int,int,int,int); public int takeEditingChanges(); public java.lang.String query(); public void clearAndFocus(); public void dismissEditing(boolean); public boolean clearWithoutFocus(); public void close(); }

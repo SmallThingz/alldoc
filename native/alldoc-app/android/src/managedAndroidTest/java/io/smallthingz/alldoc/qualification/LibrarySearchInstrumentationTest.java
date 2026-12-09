@@ -102,10 +102,8 @@ public final class LibrarySearchInstrumentationTest {
                 assertEquals(-1, BaseInputConnection.getComposingSpanStart(editor.getText()));
                 assertTrue(close.performClick());
             });
-            button(window, "Find documents", b -> {
-                assertFalse(editor.isAttachedToWindow());
-                assertTrue(b.performClick());
-            });
+            awaitIdleEmptyField(window, editor, buffer.get());
+            activateIdleSearch(window);
             // The registered result pump runs after this dispatch. Escape must retain the
             // preceding edit even when the query's ordinary notification is still pending.
             whenVisible(window, EditText.class, e -> e.hasFocus() && "Find documents".equals(e.getContentDescription()), e -> {
@@ -113,9 +111,20 @@ public final class LibrarySearchInstrumentationTest {
                 InputConnection input = e.onCreateInputConnection(new EditorInfo());
                 assertNotNull(input);
                 assertTrue(input.commitText("new query", 1));
+                assertTrue(input.setSelection(6, 2));
+                buffer.set(e.getText());
                 assertTrue(e.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE)));
+                assertFalse("Escape must release the live editor immediately", e.hasFocus());
             });
-            button(window, "Find: new query", b -> assertFalse(live.get().isAttachedToWindow()));
+            whenVisible(window, Button.class, b -> isTrailingClear(b, live.get()), clear -> {
+                EditText e = live.get();
+                assertSame(e, find(clear.getRootView(), EditText.class, v -> "Find documents".equals(v.getContentDescription())));
+                assertSame(buffer.get(), e.getText());
+                assertEquals("new query", e.getText().toString());
+                assertEquals(6, e.getSelectionStart());
+                assertEquals(2, e.getSelectionEnd());
+                assertFalse(e.hasFocus());
+            });
         }
     }
 
@@ -325,7 +334,54 @@ public final class LibrarySearchInstrumentationTest {
                 assertSame(buffer.get(), editor.getText());
                 assertTrue(close.performClick());
             });
-            button(window, "Find documents", b -> assertFalse(editor.isAttachedToWindow()));
+            awaitIdleEmptyField(window, editor, buffer.get());
+        }
+    }
+
+    private static void awaitIdleEmptyField(ActivityScenario<Activity> window, EditText editor, Editable buffer) {
+        whenVisible(window, EditText.class, e -> e == editor && !e.hasFocus() && e.hasWindowFocus()
+                && find(e.getRootView(), Button.class, b -> "Close search".contentEquals(b.getText())) == null, e -> {
+            assertSame(buffer, e.getText());
+            assertEquals(0, e.length());
+        });
+    }
+
+    @Test public void clearFromBeforeEscapeCannotEraseARefocusedQueryInTheSameDispatch() {
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            activateIdleSearch(window);
+            AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            button(window, "Close search", close -> {
+                EditText e = find(close.getRootView(), EditText.class, EditText::hasFocus);
+                assertNotNull(e);
+                field.set(e);
+                buffer.set(e.getText());
+                InputConnection input = e.onCreateInputConnection(new EditorInfo());
+                assertNotNull(input);
+                assertTrue(input.commitText("report", 1));
+                assertTrue(input.setSelection(5, 2));
+            });
+            whenVisible(window, Button.class, b -> isTrailingClear(b, field.get()), old -> {
+                EditText e = field.get();
+                assertTrue(e.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE)));
+                assertFalse(e.hasFocus());
+                assertTrue(e.requestFocusFromTouch());
+                assertTrue(old.performClick());
+            });
+            // A fresh section action acknowledges the earlier queued click; do not infer
+            // rejection from an assertion in the same dispatch as the held Clear.
+            whenVisible(window, Button.class, b -> b.isEnabled() && b.getText().toString().startsWith("Sort documents · "),
+                    sort -> assertTrue(sort.performClick()));
+            button(window, "Done sorting", done -> {
+                EditText e = field.get();
+                assertTrue(e.isAttachedToWindow());
+                assertSame(buffer.get(), e.getText());
+                assertEquals("report", e.getText().toString());
+                assertEquals(5, e.getSelectionStart());
+                assertEquals(2, e.getSelectionEnd());
+                assertTrue(done.performClick());
+            });
         }
     }
 

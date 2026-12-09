@@ -1,4 +1,4 @@
-use crate::{Route, Shell, library::{HomeAction, HomeEffect, Tab}, managed_editor::{LibrarySearch, SearchChange}};
+use crate::{Route, Shell, library::{HomeAction, HomeEffect, Tab}, managed_editor::{DismissSearch, LibrarySearch, SearchChange}};
 use native_ui::dsl::ActionId;
 
 impl Shell {
@@ -35,7 +35,9 @@ impl Shell {
         let Some((editor, command)) = scene.search_control(action) else { return false; };
         match command {
             HomeAction::CloseSearch if self.current_search().is_some() => {
-                self.library_search = None;
+                if let Some(field) = &mut self.library_search && field.dismiss_editing(DismissSearch::Close).is_err() {
+                    self.library_search = None;
+                }
             }
             HomeAction::SetQuery(value) if value.is_empty() => {
                 if let Some(field) = self.current_search() {
@@ -65,20 +67,15 @@ impl Shell {
         self.apply_search_change(editor, change)
     }
 
-    pub(super) fn observe_search_editing(&mut self, editor: ActionId, editing: bool) -> bool {
-        self.library_search.as_mut().filter(|f| f.action == editor).is_some_and(|f| f.editing.set(editing))
+    pub(super) fn observe_search_editing(&mut self, editor: ActionId, editing: bool, escaped: bool) -> bool {
+        self.library_search.as_mut().filter(|f| f.action == editor).is_some_and(|f| f.editing.observe(editing, escaped))
     }
 
     pub(super) fn apply_search_change(&mut self, editor: ActionId, change: Result<SearchChange, jni::errors::Error>) -> bool {
         match change {
-            Ok(SearchChange::Query { text, editing, text_changed }) => {
-                let changed = self.observe_search_editing(editor, editing);
+            Ok(SearchChange::Query { text, editing, text_changed, escaped }) => {
+                let changed = self.observe_search_editing(editor, editing, escaped);
                 self.home.commit_search(editor, text) || changed || text_changed
-            }
-            Ok(SearchChange::Dismiss(text)) => {
-                self.home.commit_search(editor, text);
-                self.library_search = None;
-                true
             }
             Ok(SearchChange::Retired) | Err(_) => { self.library_search = None; true }
         }

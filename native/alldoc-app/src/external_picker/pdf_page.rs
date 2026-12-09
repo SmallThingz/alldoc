@@ -29,7 +29,7 @@ fn reserve_actions(next: &AtomicU32, count: u32) -> Option<ActionId> {
 
 /// Same-page resizes may improve resolution, but must not silently recolor the page.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Replacement { Independent, Preserve, Retry }
+enum Replacement { Independent, Preserve, Refit, Retry }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BaseRequest {
@@ -250,17 +250,17 @@ impl<I> PdfPage<I> {
             || self.generation < old.epoch || plan.metrics != old.metrics { return Lost; }
         if let Some(current) = self.zoom_source() {
             let same = current == (super::pdf_zoom::ZoomSource { epoch: current.epoch, ..old });
-            let successor = current.epoch > old.epoch && r.replacement == Replacement::Preserve
+            let successor = current.epoch > old.epoch && r.replacement == Replacement::Refit
                 && r.shown_ticket == Some(old.base) && r.shown_bytes == old.base_bytes;
             return if same || successor { Ready(current) } else { Lost };
         }
-        let (width, height) = self.layout.body_size();
-        if width <= 0 || height <= 0 || self.generation <= old.epoch
+        if self.generation <= old.epoch
             || r.ticket != old.base || plan.size != old.base_size
             || shown.candidate.bytes != old.base_bytes { return Lost; }
         match self.load {
-            Load::Needed | Load::Refit => Waiting,
-            Load::Pending(next) if next.replacement == Replacement::Preserve
+            Load::Refit => Waiting,
+            Load::Pending(next) if next.replacement == Replacement::Refit
+                && self.rasters.base_completion_current(next.ticket)
                 && next.document == old.document && next.page == old.page
                 && next.shown_ticket == Some(old.base) && next.appearance == self.appearance => Waiting,
             _ => Lost,
@@ -357,6 +357,7 @@ impl<I> PdfPage<I> {
         // explicit retry may recover an authored fallback, never downgrade styled pixels.
         let replacement = if self.shown_page() != Some(self.target) { Replacement::Independent }
             else if matches!(self.load, Load::RetryRequested) { Replacement::Retry }
+            else if matches!(self.load, Load::Refit) { Replacement::Refit }
             else { Replacement::Preserve };
         let r = BaseRequest {
             document: self.document, ticket: self.rasters.begin_base(self.target)?,
@@ -375,10 +376,10 @@ impl<I> PdfPage<I> {
     // B was dispatched for a different fit. If the window has returned to A,
     // only the already installed A can be ready, never B's late pixels. A page
     // or palette change cancels the pending ticket even on a round trip.
-    fn returned_to_shown_fit(&self, r: BaseRequest) -> bool {
-        r.replacement == Replacement::Preserve && r.generation < self.generation
+    fn superseded_refit(&self, r: BaseRequest) -> bool {
+        r.replacement == Replacement::Refit && r.generation < self.generation
             && r.shown_ticket == self.shown_ticket() && self.rasters.base_completion_current(r.ticket)
-            && self.shown_fits(self.layout.body_size()) && !self.shown_fits(r.body)
+            && !self.shown_fits(r.body)
     }
 
     /// On rejection, discard on the originating worker and await its idle acknowledgment.
@@ -394,10 +395,12 @@ impl<I> PdfPage<I> {
         let r = match &result { Ok(base) => base.candidate.request(), Err((r, _)) => *r };
         if !matches!(self.load, Load::Pending(held) if held == r) { return Completion::Stale; }
         if !self.admissible(r) || !self.rasters.finish_base(r.ticket, result.is_ok()) {
-            let ready = self.returned_to_shown_fit(r);
+            let refit = self.superseded_refit(r);
             self.rasters.cancel_base(r.ticket);
             if self.rasters.base(r.page).is_none() { self.rasters.evict(r.page); }
-            self.load = if ready { Load::Ready } else { Load::Needed };
+            self.load = if !refit { Load::Needed }
+                else if self.shown_fits(self.layout.body_size()) { Load::Ready }
+                else { Load::Refit };
             return Completion::Stale;
         }
         let prepared = match result {
@@ -756,6 +759,44 @@ mod tests {
 
     #[cfg(feature = "external-pdf-zoom")]
     #[test]
+    fn unmeasured_checkpoint_waits_only_for_the_same_size_only_replacement() {
+        for (change, dispatch) in [("size", false), ("size", true), ("page", false),
+            ("page", true), ("palette", false), ("palette", true)] {
+            let (mut page, _, _) = adjacent_office_pair();
+            let old = page.zoom_source().unwrap();
+            page.set_viewport(1144, 1292, 2.0);
+            let pending = dispatch.then(|| page.take_request().unwrap());
+            page.set_viewport(0, 0, 2.0);
+            match change {
+                "page" => {
+                    assert!(page.navigate(page.pager_actions()[0]));
+                    assert!(page.navigate(page.pager_actions()[1]));
+                }
+                "palette" => { page.set_appearance(ink(true)); page.set_appearance(None); }
+                _ => {}
+            }
+            assert_eq!(matches!(page.reflow_base(old), ReflowBase::Waiting), change == "size");
+            if let Some(r) = pending {
+                assert_eq!(page.finish_idle(Err((r, "obsolete size"))), Completion::Stale);
+            }
+            assert!(page.take_request().is_none());
+            assert_eq!(matches!(page.reflow_base(old), ReflowBase::Waiting), change == "size");
+            page.set_viewport(1144, 1092, 2.0);
+            if change == "size" {
+                let ReflowBase::Ready(now) = page.reflow_base(old) else { panic!("lost installed base") };
+                assert_eq!(now.base, old.base);
+                assert!(now.epoch > old.epoch);
+            } else {
+                let fresh = page.take_request().unwrap();
+                assert!(matches!(page.reflow_base(old), ReflowBase::Lost));
+                assert_eq!(page.finish_idle(Ok(office_base(fresh, 9))), Completion::Installed);
+                assert!(matches!(page.reflow_base(old), ReflowBase::Lost));
+            }
+        }
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
+    #[test]
     fn zoom_source_admits_only_ready_whole_receipt_and_preserves_current_epoch() {
         let mut page = reader();
         assert!(page.zoom_source().is_none());
@@ -956,7 +997,9 @@ mod tests {
             let height = match change { "different fit" => 993, "hidden" => 0, _ => 1092 };
             page.set_viewport(1144, height, 2.0);
             assert_eq!(page.finish_idle(Err((changed, "obsolete"))), Completion::Stale);
-            assert!(matches!(page.load, Load::Needed));
+            assert!(if matches!(change, "hidden" | "different fit") {
+                matches!(page.load, Load::Refit)
+            } else { matches!(page.load, Load::Needed) });
             if change == "hidden" { assert!(page.take_request().is_none()); }
             else {
                 let fresh = page.take_request().unwrap();

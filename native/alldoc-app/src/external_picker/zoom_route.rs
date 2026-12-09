@@ -98,14 +98,19 @@ impl ZoomRoute {
         if self.config != key {
             self.retire_offer();
             let next = scales.and_then(|(density, font)| ZoomLayout::new(bounds, density, font));
-            // A second usable size may arrive while the first whole-page request
-            // settles. Keep the original normalized point but retire the old Fit action.
-            self.checkpoint = self.checkpoint.take().and_then(|c| {
-                next?;
-                Some(Checkpoint { controls: Block::take(&IDS)?, ..c })
-            });
+            // A zero-area measurement is not a switch to compact Fit. Keep only
+            // the last displayed source point, never a crop or an input offer.
+            let unmeasured = bounds.left == 0 && bounds.top == 0 && bounds.right >= 0 && bounds.bottom >= 0
+                && (bounds.right == 0 || bounds.bottom == 0)
+                && scales.is_some_and(|(d, f)| d.is_finite() && d > 0.0 && f.is_finite() && f > 0.0);
+            if !unmeasured {
+                self.checkpoint = self.checkpoint.take().and_then(|c| {
+                    next?;
+                    Some(Checkpoint { controls: Block::take(&IDS)?, ..c })
+                });
+            }
             if let Some(mut v) = self.visit.take()
-                && next.is_some() && self.flight.is_none()
+                && (next.is_some() || unmeasured) && self.flight.is_none()
                 && let Stage::Image(image) = &v.stage
                 && self.host.as_ref().is_some_and(|(g, _)| g.showing(image))
                 && self.host_failed.get() != Some(v.req.id)
@@ -197,17 +202,16 @@ impl ZoomRoute {
     // during a font-only reflow. This never pumps a worker or spends mount credit.
     pub(super) fn restore_checkpoint<I>(&mut self, page: &PdfPage<I>) {
         let Some(c) = self.checkpoint.take() else { return };
-        let Some(layout) = self.layout else { return };
         if !self.interest.as_ref().is_some_and(|i| i.solo())
             || self.host.as_ref().is_none_or(|(gate, _)| gate.uncertain())
             || self.host_failed.get() == Some(u64::from(c.controls.0)) { return; }
-        match page.reflow_base(c.source) {
-            ReflowBase::Ready(admitted) => {
+        match (self.layout, page.reflow_base(c.source)) {
+            (Some(layout), ReflowBase::Ready(admitted)) => {
                 self.visit = c.restore(layout, admitted);
                 self.offered.set(None);
             }
-            ReflowBase::Waiting => self.checkpoint = Some(c),
-            ReflowBase::Lost => {}
+            (None, ReflowBase::Ready(_)) | (_, ReflowBase::Waiting) => self.checkpoint = Some(c),
+            (_, ReflowBase::Lost) => {}
         }
     }
 
@@ -447,6 +451,28 @@ mod tests {
         assert!(matches!(page.reflow_base(foreign.source), ReflowBase::Lost));
         page.set_viewport(1208, 942, 2.0);
         assert!(page.zoom_source().is_none()); // Replacement fit still needs the original worker.
+    }
+
+    #[test]
+    fn empty_measurement_retires_actions_but_compact_fit_abandons_the_camera() {
+        let (layout, req) = request(Block::take(&IDS).unwrap());
+        let c = Checkpoint::capture(layout, req).unwrap();
+        for (bounds, scales, keep) in [
+            (IRect::new(0,0,0,900), Some((2.,1.)), true),
+            (IRect::new(0,0,1144,0), Some((2.,1.)), true),
+            (IRect::new(0,0,100,90), Some((2.,1.)), false),
+            (IRect::new(0,0,0,0), None, false),
+            (IRect::new(0,0,0,0), Some((2.,f32::NAN)), false),
+        ] {
+            let mut z = ZoomRoute { layout: Some(layout), checkpoint: Some(c),
+                config: Some((IRect::new(0,0,1144,1092),2f32.to_bits(),1f32.to_bits())), ..Default::default() };
+            z.offered.set(Some(Offer { source: req.source, layout, block: c.controls, mask: 2 }));
+            z.geometry(bounds, scales);
+            assert!(z.offered.get().is_none() && z.layout.is_none() && !z.blocks_base());
+            assert_eq!(z.checkpoint.is_some(), keep);
+            z.geometry(IRect::new(0,0,1144,1092), Some((2.,1.)));
+            assert_eq!(z.checkpoint.is_some_and(|next| next.controls != c.controls), keep);
+        }
     }
 
     #[test]

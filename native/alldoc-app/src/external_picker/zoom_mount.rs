@@ -69,6 +69,12 @@ fn leaves(root: &Node<'_>, target: Option<&AndroidBitmap>) -> Leaves {
         Content::Text { .. } | Content::Button { .. } | Content::TextField { .. }
         | Content::SelectableText { .. } | Content::CheckboxChip { .. }
         | Content::Radio { .. } => return Leaves::Empty,
+        // Managed Library rows and Retry are text buttons; the failure message is a
+        // live-region TextView. Neither can reference the crop. Do not generalize
+        // this to all Presented controls (or to unknown future variants).
+        #[cfg(feature = "managed-document-editor")]
+        Content::Presented(native_ui::dsl::ControlPresentation::NamedButton(_))
+        | Content::AndroidPoliteStatus { .. } => return Leaves::Empty,
         Content::AndroidBitmap { image } => return if target.is_some_and(|t| ptr::eq(t, *image)) {
             Leaves::Exact
         } else {
@@ -200,6 +206,58 @@ impl Gate {
 mod tests {
     use super::*;
     fn ok() -> Result<(), ()> { Ok(()) }
+
+    #[cfg(feature = "managed-document-editor")]
+    fn replace_detail_with_library(failed: bool) {
+        use crate::library::{Home, HomeAction, IndexedPages, Load, Page, PageLabel, Refresh, Tab};
+        use native_ui::dsl::ControlPresentation;
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.set_load(Refresh::Library, Load::Ready);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let draw = |home: &Home| home.scene(440, 900, 1.0, &[]);
+        let query = draw(&home).page_query.unwrap();
+        let page = Page { generation: 1, labels: vec![PageLabel {
+            document_id: 12, caption: "Guide".into(), name: "Guide, PDF".into(),
+        }], more: false };
+        home.finish_indexed_page(query, if failed { Err(()) } else { Ok(page) });
+        let library = draw(&home);
+        fn controls(n: &Node<'_>, named: &mut bool, status: &mut bool) {
+            match n.content {
+                Content::Frame { children } | Content::PassThroughFrame { children } =>
+                    children.iter().for_each(|c| controls(c, named, status)),
+                Content::Presented(ControlPresentation::NamedButton(b)) =>
+                    *named |= matches!(b.caption(), "Retry" | "Guide"),
+                Content::AndroidPoliteStatus { text } => *status |= text == "Library results couldn't be updated.",
+                _ => {}
+            }
+        }
+        let ledger = Ledger::<()>::default();
+        let crop = Arc::new(());
+        let held = Arc::downgrade(&crop);
+        assert_eq!(ledger.present(Leaves::Exact, Some(&crop), None, true, ok, || {}), Some(Ok(())));
+        drop(crop);
+        library.with_node(|root| {
+            let (mut named, mut status) = (false, false);
+            controls(root, &mut named, &mut status);
+            assert!(named && status == failed, "test must traverse the actual indexed Library controls");
+            let scene = leaves(root, None);
+            // A host rejection must keep the old crop alive; only the successful retry retires it.
+            assert_eq!(ledger.present(scene, None, None, true, || Err::<(), _>(1), || {}), Some(Err(1)),
+                "the Library replacement was never submitted");
+            assert!(held.upgrade().is_some() && ledger.needs_empty());
+            assert_eq!(ledger.present(scene, None, None, true, ok, || {}), Some(Ok(())));
+            assert!(held.upgrade().is_none() && !ledger.needs_empty());
+        });
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn populated_library_can_replace_a_mounted_pdf_detail() { replace_detail_with_library(false); }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn failed_library_can_replace_a_mounted_pdf_detail() { replace_detail_with_library(true); }
 
     #[test]
     fn opaque_stock_submits_only_when_unguarded_and_never_certifies_blank() {

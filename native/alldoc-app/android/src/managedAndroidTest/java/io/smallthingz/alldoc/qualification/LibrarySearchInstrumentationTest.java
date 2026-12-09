@@ -484,27 +484,8 @@ public final class LibrarySearchInstrumentationTest {
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", tab -> assertTrue(tab.performClick()));
             documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
-            int[] fit = new int[2];
-            byte[] before = awaitPdfFrame(window, "PDF · Page 1 of 3", LibrarySearchInstrumentationTest::guideFit, bitmap -> {
-                int w = bitmap.getWidth(), h = bitmap.getHeight();
-                byte[] digest = OfficeGuidePixels.fingerprint(w, h, blue, rows(bitmap));
-                fit[0] = w;
-                fit[1] = h;
-                return digest;
-            });
-            whenVisible(window, ImageView.class, v -> v.getWidth() >= 64 && guideFit(v)
-                    && v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable,
-                    image -> assertDormantPdfRetry((ViewGroup) image.getParent()));
-            activateReaderButtonFromKeyboard(window, "Zoom in");
-            int[] tile = new int[2];
-            awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit), bitmap -> {
-                int w = bitmap.getWidth(), h = bitmap.getHeight();
-                OfficeGuidePixels.checkDetail(fit[0], fit[1], w, h, (2 * fit[1] - h) / 2, blue, rows(bitmap));
-                tile[0] = w;
-                tile[1] = h;
-                return true;
-            });
-            assertZoomedGuideStatus(window);
+            int[] fit = new int[2], tile = new int[2];
+            byte[] before = openZoomedGuide(window, blue, fit, tile);
             int limit = 2 * fit[1] - tile[1], step = tile[1] / 2;
             int top = Math.max(0, limit / 2 - step);
             int edge = Math.round(2 * fit[1] * (220f / 800));
@@ -537,6 +518,57 @@ public final class LibrarySearchInstrumentationTest {
                     image -> assertDormantPdfRetry((ViewGroup) image.getParent()));
             activateReaderButtonFromKeyboard(window, "Back");
             documentRow(window, row, b -> assertTrue(b.isShown() && b.hasWindowFocus()));
+        }
+    }
+
+    private static byte[] openZoomedGuide(ActivityScenario<Activity> window, int blue, int[] fit, int[] tile)
+            throws Exception {
+        byte[] before = awaitPdfFrame(window, "PDF · Page 1 of 3", LibrarySearchInstrumentationTest::guideFit, bitmap -> {
+            int w = bitmap.getWidth(), h = bitmap.getHeight();
+            byte[] digest = OfficeGuidePixels.fingerprint(w, h, blue, rows(bitmap));
+            fit[0] = w;
+            fit[1] = h;
+            return digest;
+        });
+        whenVisible(window, ImageView.class, v -> v.getWidth() >= 64 && guideFit(v)
+                && v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable,
+                image -> assertDormantPdfRetry((ViewGroup) image.getParent()));
+        activateReaderButtonFromKeyboard(window, "Zoom in");
+        awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit), bitmap -> {
+            int w = bitmap.getWidth(), h = bitmap.getHeight();
+            OfficeGuidePixels.checkDetail(fit[0], fit[1], w, h, (2 * fit[1] - h) / 2, blue, rows(bitmap));
+            tile[0] = w;
+            tile[1] = h;
+            return true;
+        });
+        assertZoomedGuideStatus(window);
+        return before;
+    }
+
+    /** Leave a displayed crop directly: fitting the page first would mask a stuck Library return. */
+    @Test public void keyboardBackFromZoomedPdfRestoresTheIndexedLibrary() throws Exception {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.zoomOfficeGuidePdfRow");
+        org.junit.Assume.assumeTrue("requires the indexed original-color office guide and zoom-capable window", row != null);
+        assertFalse(row.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            AtomicReference<Activity> original = new AtomicReference<>();
+            window.onActivity(original::set);
+            documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            int blue = Color.rgb(31, 92, 117);
+            byte[] fit = openZoomedGuide(window, blue, new int[2], new int[2]);
+            activateReaderButtonFromKeyboard(window, "Back");
+            documentRow(window, row, restored -> {
+                AccessibilityNodeInfo node = restored.createAccessibilityNodeInfo();
+                try {
+                    assertTrue(node.isVisibleToUser() && node.isEnabled() && node.isClickable());
+                    assertNotNull(node.getContentDescription());
+                } finally { node.recycle(); }
+                assertNull(find(restored.getRootView(), Button.class, b -> "Fit page".contentEquals(b.getText())));
+                assertTrue(restored.hasWindowFocus() && restored.performClick());
+            });
+            assertArrayEquals("reopened guide must show the fitted first page", fit, awaitOfficeGuidePage(window, 1, blue));
+            window.onActivity(a -> assertSame(original.get(), a));
         }
     }
 

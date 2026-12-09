@@ -122,18 +122,18 @@ public final class LibrarySearchInstrumentationTest {
         try (ActivityScenario<Activity> window = launchHome()) {
             for (int visit = 0; visit < 2; visit++) {
                 activateReaderButtonFromKeyboard(window, "Open Office guide example");
-                guideText(window, "AllDoc field guide");
+                accessibleTextStartsWith(window, "AllDoc field guide");
                 activateReaderButtonFromKeyboard(window, "Next text");
-                guideText(window, "Normal view scrolls");
+                accessibleTextStartsWith(window, "Normal view scrolls");
                 activateReaderButtonFromKeyboard(window, "Previous text");
-                guideText(window, "AllDoc field guide");
+                accessibleTextStartsWith(window, "AllDoc field guide");
                 activateReaderButtonFromKeyboard(window, "Back to Home");
             }
             button(window, "Open Office guide example", b -> assertTrue(b.hasWindowFocus()));
         }
     }
 
-    private static void guideText(ActivityScenario<Activity> window, String prefix) {
+    private static void accessibleTextStartsWith(ActivityScenario<Activity> window, String prefix) {
         whenVisible(window, android.widget.TextView.class,
                 v -> v.hasWindowFocus() && v.getText().toString().startsWith(prefix), body -> {
             AccessibilityNodeInfo node = body.createAccessibilityNodeInfo();
@@ -183,6 +183,43 @@ public final class LibrarySearchInstrumentationTest {
             } finally { node.recycle(); }
         });
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+    }
+
+    /** Use the already-indexed native/documents/fixtures/repeated-cells.ods on the owner's target. */
+    @Test public void worksheetGridKeyboardKeepsTheSelectedAddressAcrossTextAndSheetChanges() {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.repeatedOdsRow");
+        org.junit.Assume.assumeTrue("requires the existing uniquely captioned repeated-cells ODS", row != null);
+        assertFalse(row.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
+            activateReaderButtonFromKeyboard(window, "Worksheet grid");
+            accessibleTextStartsWith(window, "Sheet 1: Repeated values");
+            activateReaderButtonFromKeyboard(window, "Cell B1: Value");
+            button(window, "Selected: Cell B1: Value", b -> assertTrue(b.isEnabled()));
+            whenVisible(window, android.widget.TextView.class,
+                    v -> "Selected cell value".equals(v.getHint()), value -> {
+                assertTrue(value.isTextSelectable());
+                AccessibilityNodeInfo node = value.createAccessibilityNodeInfo();
+                try {
+                    assertTrue(node.isVisibleToUser());
+                    assertEquals("Value", String.valueOf(node.getText()));
+                } finally { node.recycle(); }
+            });
+            activateReaderButtonFromKeyboard(window, "Text preview");
+            activateReaderButtonFromKeyboard(window, "Worksheet grid");
+            button(window, "Selected: Cell B1: Value", b -> assertTrue(b.isEnabled()));
+            activateReaderButtonFromKeyboard(window, "Next sheet");
+            accessibleTextStartsWith(window, "Sheet 2: After preview capacity");
+            whenVisible(window, android.widget.TextView.class,
+                    v -> "No decoded cell values on this sheet.".contentEquals(v.getText()), message ->
+                            assertNull(find(message.getRootView(), android.widget.TextView.class,
+                                    v -> "Selected cell value".equals(v.getHint()))));
+            activateReaderButtonFromKeyboard(window, "Previous sheet");
+            button(window, "Selected: Cell A1: Value", b -> assertTrue(b.isEnabled()));
+            activateReaderButtonFromKeyboard(window, "Back to Home");
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus()));
+        }
     }
 
     /** Original-colors office-guide.pdf, already indexed under a unique caption on the owner's target. */

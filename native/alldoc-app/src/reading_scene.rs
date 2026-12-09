@@ -707,6 +707,13 @@ impl Reader {
         })
     }
 
+    fn begin_text_sheet(&mut self) -> bool {
+        let Some(pager) = Pager::new() else { return false; };
+        if let Some(grid) = &mut self.grid && !grid.get_mut().renew_text_mode() { return false; }
+        self.pager = Some(pager);
+        true
+    }
+
     /// Navigate only within the reader. The app shell owns Back to Home.
     pub fn activate(&mut self, action: ActionId) -> bool {
         if let Some(grid) = &mut self.grid {
@@ -720,7 +727,13 @@ impl Reader {
                     _ => None,
                 });
                 let returning = grid.showing().then(|| grid.text_block());
+                // Hidden text controls must not become usable again when the grid closes.
+                let next_pager = if returning.is_some() {
+                    let Some(pager) = Pager::new() else { return false; };
+                    Some(pager)
+                } else { None };
                 if !grid.toggle(text_sheet, text_cell) { return false; }
+                if let Some(pager) = next_pager { self.pager = Some(pager); }
                 if let Some(cell) = returning {
                     // Only the same authored cell keeps its place, not a gap
                     // which happens to fall back to that sheet's first block.
@@ -739,6 +752,7 @@ impl Reader {
         let Some(pager) = self.pager else { return false; };
         if pager.sheets.contains(&action) {
             let Some(target) = self.sheet_destination(action == pager.sheets[1]) else { return false; };
+            if !self.begin_text_sheet() { return false; }
             self.at = target;
             self.cursor.seek(0);
             // A round trip before the destination is painted must not restore
@@ -753,18 +767,16 @@ impl Reader {
     fn turn_text(&mut self, forward: bool) -> bool {
         let Ok(preview) = &self.content else { return false };
         let Some(block) = preview.blocks.get(self.at) else { return false };
-        match forward {
-            _ if self.cursor.step(&block.text, self.at, forward) => {}
-            true if self.at + 1 < preview.blocks.len() => {
-                self.at += 1;
-                self.cursor.seek(0);
-            }
-            false if self.at > 0 => {
-                self.at -= 1;
-                let byte = self.cursor.last_anchor(preview.blocks[self.at].text.len());
-                self.cursor.seek(byte);
-            }
-            _ => return false,
+        if !self.cursor.step(&block.text, self.at, forward) {
+            let (target, byte) = if forward && self.at + 1 < preview.blocks.len() {
+                (self.at + 1, 0)
+            } else if !forward && self.at > 0 {
+                (self.at - 1, self.cursor.last_anchor(preview.blocks[self.at - 1].text.len()))
+            } else { return false; };
+            if preview.sheet_starts.len() > 1 && preview.blocks[target].section != block.section
+                && !self.begin_text_sheet() { return false; }
+            self.at = target;
+            self.cursor.seek(byte);
         }
         // A return before the next declaration is still a new visit to the same slice.
         #[cfg(target_os = "android")]

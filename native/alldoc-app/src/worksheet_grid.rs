@@ -141,22 +141,21 @@ impl Grid {
     pub(super) fn sheet(&self) -> usize { usize::from(self.worksheet.token().sheet) }
 
     pub(super) fn toggle(&mut self, text_sheet: usize, text_cell: Option<(u32, u32)>) -> bool {
-        let Some([mode]) = reader_actions::<1>() else { return false; };
         if !self.showing {
-            if text_sheet != self.sheet() && !self.open_sheet(text_sheet) { return false; }
+            if !self.begin_grid_visit(text_sheet) { return false; }
             // The caller's cell came from this immutable preview and Grid::new
             // indexed every located cell. Honor the current text item even if
             // it is the fallback from a grid gap and the cursor did not move.
             self.pending_anchor = text_cell.map(|(row, column)| Address(row, column))
                 .or(self.selected()).or_else(|| self.first_address());
         } else {
+            if !self.renew_text_mode() { return false; }
             // Retire widget-local selection when leaving the mounted grid.
             self.showing_field = None;
             self.visible.clear();
             self.projection = None;
         }
         self.showing = !self.showing;
-        self.controls[MODE] = mode;
         self.control_mask = 0;
         true
     }
@@ -215,21 +214,28 @@ impl Grid {
         Some(Address(hit.first_row, hit.first_column))
     }
 
-    fn open_sheet(&mut self, next: usize) -> bool {
+    pub(super) fn renew_text_mode(&mut self) -> bool {
+        let Some([mode]) = reader_actions() else { return false; };
+        self.controls[MODE] = mode;
+        true
+    }
+
+    // A sheet change or reentry mounts a new grid. Reserve its whole set of
+    // actions before touching the selection; ordinary redraws keep their IDs.
+    fn begin_grid_visit(&mut self, next: usize) -> bool {
         let Some(data) = self.sheets.get(next) else { return false; };
-        let id = next as SheetId;
-        let token = self.worksheet.token();
-        if id == token.sheet { return false; }
-        let Some([previous, next_action]) = reader_actions::<2>() else { return false; };
-        if !self.worksheet.activate_tab(token.document, id) { return false; }
-        let token = self.worksheet.token();
-        self.worksheet.install_geometry(token, Geometry::text_cells(id, data.rows, data.columns));
-        self.controls[PREVIOUS_SHEET] = previous;
-        self.controls[NEXT_SHEET] = next_action;
+        let Some(controls) = reader_actions() else { return false; };
+        if next != self.sheet() {
+            let id = next as SheetId;
+            if !self.worksheet.activate_tab(self.worksheet.token().document, id) { return false; }
+            self.worksheet.install_geometry(self.worksheet.token(), Geometry::text_cells(id, data.rows, data.columns));
+            self.pending_anchor = self.first_address();
+        }
+        self.controls = controls;
         self.control_mask = 0;
         self.visible.clear();
+        self.projection = None;
         self.showing_field = None;
-        self.pending_anchor = self.first_address();
         true
     }
 
@@ -241,8 +247,8 @@ impl Grid {
         if let Some(control) = self.controls.iter().position(|&id| id == action) {
             if self.control_mask & (1 << control) == 0 { return false; }
             return match control {
-                PREVIOUS_SHEET => self.sheet().checked_sub(1).is_some_and(|next| self.open_sheet(next)),
-                NEXT_SHEET => self.open_sheet(self.sheet() + 1),
+                PREVIOUS_SHEET => self.sheet().checked_sub(1).is_some_and(|next| self.begin_grid_visit(next)),
+                NEXT_SHEET => self.begin_grid_visit(self.sheet() + 1),
                 UP..=ZOOM_IN => self.move_view(control),
                 _ => false,
             };
@@ -682,6 +688,64 @@ mod tests {
             ("content.xml", CONTENT),
             ("META-INF/manifest.xml", MANIFEST),
         ])
+    }
+
+    #[test]
+    fn worksheet_visit_rejects_old_grid_controls_on_the_next_sheet_and_on_reentry() {
+        let mut shell = mount(&sparse_ods());
+        press(&mut shell, "Worksheet grid");
+        let id = |shell: &Shell, label| button(shell, label).unwrap().0;
+        let zoom = id(&shell, "Zoom in");
+        let text = id(&shell, "Text preview");
+        press(&mut shell, "Next sheet");
+        let far = "Selected: Cell E900001: Second sheet far cell";
+        let current = button(&shell, far).unwrap(); // the new controls have actually been presented
+        let current_zoom = id(&shell, "Zoom in");
+        assert!(shell.update(AppEvent::Action(zoom)).is_empty(), "retired zoom changed the next sheet");
+        assert!(shell.update(AppEvent::Action(text)).is_empty(), "retired mode left the next sheet");
+        assert_eq!(button(&shell, far).unwrap(), current);
+        assert_eq!(id(&shell, "Zoom in"), current_zoom);
+        press(&mut shell, "Zoom in");
+        // The selected cell is at the edge of a sparse sheet; its clipped
+        // rectangle need not grow. Check the applied camera and decoded value.
+        let Route::Reader(reader) = &shell.route else { panic!("lost worksheet") };
+        assert!(reader.grid.as_ref().unwrap().borrow().worksheet.pose().zoom > 1.0);
+        selected(&shell, "Second sheet far cell");
+        let live_zoom = id(&shell, "Zoom in");
+        press(&mut shell, "Text preview");
+        press(&mut shell, "Worksheet grid");
+        let restored = button(&shell, far).unwrap().1;
+        assert!(shell.update(AppEvent::Action(live_zoom)).is_empty(), "closed grid zoomed the reopened grid");
+        assert_eq!(button(&shell, far).unwrap().1, restored);
+        press(&mut shell, "Previous sheet");
+        assert!(button(&shell, "Selected: Cell B1000001: תאא مرحبا סוף").is_some());
+    }
+
+    #[test]
+    fn worksheet_visit_retires_text_and_mode_actions_at_each_sheet_boundary() {
+        let mut shell = mount(&sparse_ods());
+        let id = |shell: &Shell, label| button(shell, label).unwrap().0;
+        let old_grid = id(&shell, "Worksheet grid");
+        let old_next = id(&shell, "Next text");
+        let old_sheet = id(&shell, "Next sheet");
+        press(&mut shell, "Next sheet");
+        assert!(shell.update(AppEvent::Action(old_grid)).is_empty(), "old sheet opened the new grid");
+        press(&mut shell, "Previous sheet");
+        assert!(shell.update(AppEvent::Action(old_next)).is_empty(), "old text advanced the returned sheet");
+        assert!(shell.update(AppEvent::Action(old_sheet)).is_empty());
+        let sheet = id(&shell, "Next sheet");
+        let enter = id(&shell, "Worksheet grid");
+        press(&mut shell, "Next text"); // second authored cell, same sheet
+        assert_eq!(sheet, id(&shell, "Next sheet"));
+        assert_eq!(enter, id(&shell, "Worksheet grid"));
+        press(&mut shell, "Next text"); // first authored cell on Other anchor
+        assert!(shell.update(AppEvent::Action(enter)).is_empty(), "cross-sheet text paging kept the old mode");
+        let prev = id(&shell, "Previous sheet");
+        press(&mut shell, "Worksheet grid");
+        selected(&shell, "Second sheet far cell");
+        press(&mut shell, "Text preview");
+        assert!(shell.update(AppEvent::Action(prev)).is_empty(), "a prior text view switched sheets");
+        press(&mut shell, "Previous sheet");
     }
 
     #[test]

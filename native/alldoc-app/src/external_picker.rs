@@ -542,6 +542,17 @@ impl Flow {
         Err(submit)
     }
 
+    /// A preview does not authorize input. Clear the previous failed-page offer
+    /// before a mount attempt, including one skipped by the bitmap owner.
+    pub(crate) fn begin_pdf_frame(&self) -> Option<impl Fn(&native_ui::dsl::Node<'_>) + '_> {
+        let live = self.0.as_ref().ok()?;
+        let Phase::Pdf(_, page) = &live.phase else { return None };
+        if !page.is_failed() { return None; }
+        page.clear_recovery_actions();
+        if live.replies.strong_count() == 0 { return None; }
+        Some(move |root: &native_ui::dsl::Node<'_>| page.confirm_recovery_frame(root))
+    }
+
     pub(crate) fn pdf_failure_visible(&self) -> bool {
         matches!(&self.0, Ok(live) if live.replies.strong_count() != 0
             && matches!(&live.phase, Phase::Pdf(_, page) if page.is_failed()))
@@ -569,7 +580,7 @@ impl Flow {
         if let Ok(live) = &mut self.0 && let Phase::Pdf(_, page) = &mut live.phase {
             if let Some(accepted) = live.zoom.activate(page,action) { return accepted; }
         }
-        let changed = self.demand(|page| page.navigate(action));
+        let changed = self.demand(|page| page.navigate_from_host(action));
         #[cfg(feature = "external-pdf-zoom")]
         if changed && let Ok(live) = &self.0 { live.zoom.retire_offer(); }
         changed
@@ -922,11 +933,21 @@ mod tests {
         use native_ui::dsl::{ActionId, Content, Node};
         use std::sync::mpsc::TryRecvError;
         fn retry_button(node: &Node<'_>) -> Option<ActionId> {
+            if node.bounds.left >= node.bounds.right || node.bounds.top >= node.bounds.bottom { return None; }
             match node.content {
-                Content::Button { label: "Retry page", action, enabled: true, .. } => Some(action),
-                Content::Frame { children } => children.iter().find_map(retry_button),
+                Content::Frame { children } | Content::PassThroughFrame { children } =>
+                    children.iter().find_map(retry_button),
+                _ if node.content.button_caption() == Some("Retry page 1") =>
+                    node.content.button_action().and_then(|(id, on)| on.then_some(id)),
                 _ => None,
             }
+        }
+        fn mount(flow: &Flow, bounds: native_ui::IRect) -> Option<ActionId> {
+            let confirm = flow.begin_pdf_frame()?;
+            flow.with_pdf(bounds, 2.0, 1.0, |root| {
+                confirm(root);
+                retry_button(root)
+            }).ok().flatten()
         }
         let mut owner = PlatformOwner::new().unwrap();
         let ticket = dispatched(&mut owner);
@@ -945,12 +966,27 @@ mod tests {
             incoming: None,
             recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
             work, replies: Arc::downgrade(&mailbox), stop: Arc::default() }));
+        assert!(!flow.navigate(old), "a preview must not dispatch worker work");
+        assert_eq!(mount(&flow, bounds), Some(old));
+        let next = next_page(&flow);
+        let tiny = native_ui::IRect::new(0, 0, 128, 96);
+        flow.viewport(128, 96, (2.0, 1.0), None);
+        assert_eq!(mount(&flow, tiny), None);
+        assert!(!flow.navigate(old));
+        assert!(!flow.navigate(next));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        flow.viewport(1144, 1092, (2.0, 1.0), None);
+        assert!(flow.begin_pdf_frame().is_some());
+        assert!(!flow.navigate(old), "a skipped frame must not authorize Retry");
+        assert_eq!(mount(&flow, bounds), Some(old));
         assert!(flow.navigate(old));
         let Work::Render(b) = jobs.try_recv().unwrap() else { panic!("expected render") };
         *mailbox.lock().unwrap() = Some(Reply::Rendered(b, Err("B failed.")));
         assert!(matches!(flow.ready(), Progress::Changed));
         let current = flow.with_pdf(bounds, 2.0, 1.0, retry_button).ok().flatten().unwrap();
         assert_ne!(old, current);
+        assert!(!flow.navigate(current), "a new failure needs its own successful frame");
+        assert_eq!(mount(&flow, bounds), Some(current));
         assert!(!flow.navigate(old));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
         assert!(flow.navigate(current));

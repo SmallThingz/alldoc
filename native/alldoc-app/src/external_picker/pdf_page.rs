@@ -132,6 +132,7 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
     pub(super) home: ActionId,
     count: u32,
     pager_base: u32,
+    mounted_recovery: std::cell::Cell<u8>,
     target: u32,
     generation: u64,
     appearance: Option<PdfPaperInk>,
@@ -150,6 +151,7 @@ impl<I> PdfPage<I> {
         Ok(Self {
             document, home_back: None, home: super::document_home_action()?, count: page_count,
             pager_base: if page_count > 1 { reserve_actions(&NEXT_ACTION, 2).map_or(DISABLED_PAGER, |id| id.0) } else { DISABLED_PAGER },
+            mounted_recovery: Default::default(),
             target: 0, generation: 0, appearance: None, document_appearance: None,
             layout: ReaderLayout::new(0, 0, 1.0),
             rasters: ReaderRasters::open(scope, 0), load: Load::Needed, shown: None, neighbor: None,
@@ -296,6 +298,33 @@ impl<I> PdfPage<I> {
         match self.load { Load::Failed(_, action) => action, _ => None }
     }
 
+    fn recovery_bit(&self, action: ActionId) -> u8 {
+        let [previous, next] = self.pager_actions();
+        if Some(action) == self.retry_action() { 1 }
+        else if action == previous { 2 }
+        else if action == next { 4 }
+        else { 0 }
+    }
+
+    pub(super) fn clear_recovery_actions(&self) { self.mounted_recovery.set(0); }
+
+    pub(super) fn confirm_recovery_frame(&self, root: &Node<'_>) {
+        fn visible<I>(page: &PdfPage<I>, n: &Node<'_>) -> u8 {
+            if n.bounds.left >= n.bounds.right || n.bounds.top >= n.bounds.bottom { return 0; }
+            match &n.content {
+                Content::Frame { children } | Content::PassThroughFrame { children } =>
+                    children.iter().fold(0, |mask, child| mask | visible(page, child)),
+                c => c.button_action().filter(|(_, on)| *on).map_or(0, |(id, _)| page.recovery_bit(id)),
+            }
+        }
+        self.mounted_recovery.set(visible(self, root));
+    }
+
+    pub(super) fn navigate_from_host(&mut self, action: ActionId) -> bool {
+        if self.is_failed() && self.mounted_recovery.get() & self.recovery_bit(action) == 0 { return false; }
+        self.navigate(action)
+    }
+
     pub(super) fn navigate(&mut self, action: ActionId) -> bool {
         if self.retry_action() == Some(action) {
             self.load = Load::RetryRequested;
@@ -413,6 +442,7 @@ impl<I> PdfPage<I> {
         let prepared = match result {
             Ok(base) => base,
             Err((_, reason)) => {
+                self.clear_recovery_actions();
                 self.load = Load::Failed(reason, reserve_actions(&NEXT_ACTION, 1));
                 return Completion::Failed;
             }

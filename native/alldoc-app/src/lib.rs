@@ -902,14 +902,25 @@ impl Shell {
     }
 
     fn view<H: AppHost>(&self, frame: Frame<'_, H>) -> Result<(), H::Error> {
+        #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
+        let recovery = match &self.route {
+            Route::External(flow) => flow.begin_pdf_frame(),
+            _ => None,
+        };
+        let present = |frame, root: &Node<'_>| {
+            let result = self.present_scene(frame, root);
+            #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
+            if result.is_ok() && let Some(confirm) = &recovery { confirm(root); }
+            result
+        };
         // System night mode is not proof of the mounted controls’ Material foreground.
         #[cfg(all(target_os = "android", feature = "external-document-picker"))]
         if matches!(&self.route, Route::External(flow) if flow.failure().is_some()) {
             return self.present_open_failure(|root| {
                 #[cfg(feature = "external-pdf-zoom")]
-                { self.zoom_gate.present_stock(root, || self.present_scene(frame, root)) }
+                { self.zoom_gate.present_stock(root, || present(frame, root)) }
                 #[cfg(not(feature = "external-pdf-zoom"))]
-                { Some(self.present_scene(frame, root)) }
+                { Some(present(frame, root)) }
             }).unwrap_or(Ok(()));
         }
         #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
@@ -917,16 +928,16 @@ impl Shell {
             let mut frame = Some(frame);
             if let Route::External(flow) = &self.route && let Some(result) = flow.zoom_view(
                 self.metrics.bounds(), density(self.configuration), font_scale(self.configuration),
-                |root| self.present_scene(frame.take().unwrap(), root),
+                |root| present(frame.take().unwrap(), root),
             ) { return result; }
             // A replacement route also crosses the actual host boundary. None
             // from with_node is NOT an image-free presentation.
             return self.with_node(ReaderPalette::Inherit, |root| {
-                self.zoom_gate.present_stock(root, || self.present_scene(frame.take().unwrap(), root)).unwrap_or(Ok(()))
+                self.zoom_gate.present_stock(root, || present(frame.take().unwrap(), root)).unwrap_or(Ok(()))
             }).unwrap_or(Ok(()));
         }
         #[cfg(not(all(target_os = "android", feature = "external-pdf-zoom")))]
-        self.with_node(ReaderPalette::Inherit, |root| self.present_scene(frame, root)).unwrap_or(Ok(()))
+        self.with_node(ReaderPalette::Inherit, |root| present(frame, root)).unwrap_or(Ok(()))
     }
 }
 

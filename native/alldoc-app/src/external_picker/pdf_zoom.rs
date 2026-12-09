@@ -1,5 +1,6 @@
 //! Discrete original-page detail. Coordinates stay in app content; no edge-to-edge,
 //! gesture, viewer rotation, or bitmap-upscaling policy is declared here.
+use super::pdf_error::ErrorSizing;
 use crate::{platform_contract::Ticket, reader::BaseTicket};
 use native_ui::{IRect, dsl::{ActionId, Content, Node}, ui};
 use smallthingz_native_ui::alldoc::pdf::{PageMetrics, RasterPlan, RasterSize, Region};
@@ -211,19 +212,13 @@ impl ZoomLayout {
     // Stock places Retry at the upper right of the visible page and spends margin
     // before clipping the target. A very thin tile cannot contain a usable button;
     // in that case use the vacated pan row, never the neighboring page or header.
-    fn retry_bounds(self, plan: ZoomPlan) -> IRect {
+    fn retry_bounds(self, plan: ZoomPlan, size: ErrorSizing) -> IRect {
         let tile = plan.destination;
-        let (w, h) = (self.min_button.0.saturating_mul(2), self.min_button.1);
-        let spare_x = tile.right - tile.left - w;
-        let spare_y = tile.bottom - tile.top - h;
-        if spare_x < 0 || spare_y < 0 {
-            let right = self.pan[3].right;
-            return IRect::new(right - w, self.pan[0].top, right, self.pan[0].bottom);
-        }
-        let margin = self.clip.left; // Same 8dp content inset as the stock page.
-        let right = self.clip.left + tile.right - margin.min(spare_x / 2);
-        let top = self.clip.top + tile.top + margin.min(spare_y / 2);
-        IRect::new(right - w, top, right, top + h)
+        let visible = IRect::new(self.clip.left + tile.left, self.clip.top + tile.top,
+            self.clip.left + tile.right, self.clip.top + tile.bottom);
+        if let Some(corner) = size.page_corner(visible) { return corner; }
+        let right = self.pan[3].right;
+        IRect::new(right - self.min_button.0.saturating_mul(2), self.pan[0].top, right, self.pan[0].bottom)
     }
 
     pub(super) fn with_node<'a, I: 'a, R>(
@@ -231,8 +226,10 @@ impl ZoomLayout {
         image_node: impl FnOnce(IRect, &'a I) -> Node<'a>, submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
         let retry = match &stage {
-            ZoomStage::Retry { page, plan, action } if plan.fits(self) =>
-                Some((self.retry_bounds(*plan), format!("Retry page {}", u64::from(*page) + 1), *action)),
+            ZoomStage::Retry { page, plan, action, scales: (density, font) } if plan.fits(self) => {
+                let size = ErrorSizing::new(*density, *font, page.saturating_add(1));
+                Some((self.retry_bounds(*plan, size), format!("Retry page {}", u64::from(*page) + 1), *action))
+            }
             _ => None,
         };
         let page_label;
@@ -315,7 +312,7 @@ pub(super) enum ZoomUpdate { Idle, Loading, Failed }
 /// receipt, active source/layout/pose and actual output size before it is passed.
 pub(super) enum ZoomStage<'a, I> {
     Loading,
-    Retry { page: u32, plan: ZoomPlan, action: ActionId },
+    Retry { page: u32, plan: ZoomPlan, action: ActionId, scales: (f32, f32) },
     Failed,
     Displayed { page: u32, plan: ZoomPlan, image: &'a I, update: ZoomUpdate },
 }
@@ -610,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_detail_keeps_controls_outside_the_page_and_retry_inside_the_panel() {
+    fn compact_detail_keeps_pan_outside_the_page_and_retry_on_its_crop_when_it_fits() {
         for (w, h, d) in [(640, 160, 1.0), (1280, 320, 2.0)] {
             let root = IRect::new(0, 0, w, h);
             let l = ZoomLayout::new(root, d, 1.0).expect("compact detail");
@@ -624,9 +621,17 @@ mod tests {
             assert!(l.clip.bottom - l.clip.top >= (96.0 * d) as i32);
             let plan = l.measure(source(((78.0*d) as i32, (104.0*d) as i32), (78.0*d) as u32),
                 ZoomPose::CENTER).unwrap();
-            let retry = l.retry_bounds(plan);
-            assert!(inside(root, retry) && !overlap(l.clip, retry));
-            assert!(retry.left <= l.pan[1].left && retry.right == l.pan[1].right);
+            let r = plan.destination;
+            let visible = IRect::new(l.clip.left + r.left, l.clip.top + r.top,
+                l.clip.left + r.right, l.clip.top + r.bottom);
+            let size = ErrorSizing::new(d, 1.0, 1);
+            let corner = size.page_corner(visible).expect("page 1 label fits in the crop");
+            assert_eq!(l.retry_bounds(plan, size), corner);
+            // A longer caption on the same tile still needs the separate pan row.
+            let longer = ErrorSizing::new(d, 1.0, u32::MAX);
+            assert!(longer.page_corner(visible).is_none());
+            let fallback = l.retry_bounds(plan, longer);
+            assert!(inside(root, fallback) && !overlap(l.clip, fallback));
         }
         assert!(ZoomLayout::new(IRect::new(0, 0, 640, 150), 1.0, 1.0).is_none());
     }
@@ -890,8 +895,8 @@ mod tests {
         let stale = ZoomLayout::new(IRect::new(0, 0, 1180, 1092), 2.0, 1.0).unwrap();
         for (layout, stage, offered) in [
             (layout, ZoomStage::Loading, false),
-            (layout, ZoomStage::Retry { page: u32::MAX, plan, action: ActionId(7) }, true),
-            (stale, ZoomStage::Retry { page: 2, plan, action: ActionId(7) }, false),
+            (layout, ZoomStage::Retry { page: u32::MAX, plan, action: ActionId(7), scales: (2.0, 1.0) }, true),
+            (stale, ZoomStage::Retry { page: 2, plan, action: ActionId(7), scales: (2.0, 1.0) }, false),
             (layout, ZoomStage::Failed, false),
         ] {
             layout.with_node(ActionId(9), actions, stage, |_, _: &u8| panic!("no detail pixels"), |root| {
@@ -924,7 +929,7 @@ mod tests {
     fn a_thin_page_keeps_a_full_retry_target_outside_the_unusable_tile() {
         let layout = ZoomLayout::new(IRect::new(0, 0, 720, 990), 2.0, 1.25).unwrap();
         let plan = layout.measure(source((62, 600), 62), ZoomPose::CENTER).unwrap();
-        let retry = layout.retry_bounds(plan);
+        let retry = layout.retry_bounds(plan, ErrorSizing::new(2.0, 1.25, 1));
         assert!(inside(layout.root, retry) && !overlap(layout.clip(), retry));
         assert!(retry.right - retry.left >= layout.min_button.0 && retry.bottom - retry.top >= layout.min_button.1);
     }

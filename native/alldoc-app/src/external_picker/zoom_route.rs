@@ -342,7 +342,7 @@ impl ZoomRoute {
                 Stage::Working => (ZoomStage::Loading, None, None),
                 Stage::Retryable if self.interest.as_ref().is_some_and(|i| i.solo_or_arm()) => {
                     mask |= 1;
-                    (ZoomStage::Retry { page: v.req.source.page, plan: v.req.plan, action: v.block.id(0) }, None, None)
+                    (ZoomStage::Retry { page: v.req.source.page, plan: v.req.plan, action: v.block.id(0), scales: (density, font) }, None, None)
                 }
                 Stage::Retryable | Stage::Failed => (ZoomStage::Failed, None, None),
                 Stage::Image(im) => {

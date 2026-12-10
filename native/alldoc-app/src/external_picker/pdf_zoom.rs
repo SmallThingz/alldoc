@@ -233,17 +233,18 @@ impl ZoomLayout {
             _ => None,
         };
         let page_label;
-        let (detail, status, can_pan) = match stage {
-            ZoomStage::Loading => (None, "Rendering detail…", false),
-            ZoomStage::Failed | ZoomStage::Retry { .. } => (None, "Detail unavailable", false),
+        const FAILURE: &str = "Detail unavailable";
+        let (detail, ordinary_status, can_pan) = match stage {
+            ZoomStage::Loading => (None, Some("Rendering detail…"), false),
+            ZoomStage::Failed | ZoomStage::Retry { .. } => (None, None, false),
             ZoomStage::Displayed { page, plan, image, update: ZoomUpdate::Idle } if plan.fits(self) => {
                 page_label = format!("Page {} · 2×", u64::from(page) + 1);
-                (Some(image_node(plan.destination, image)), page_label.as_str(), true)
+                (Some(image_node(plan.destination, image)), Some(page_label.as_str()), true)
             }
             // The sole worker may hold a new candidate only after the old crop
             // was withdrawn. Even a supplied old crop is not mounted here.
-            ZoomStage::Displayed { update: ZoomUpdate::Loading, .. } => (None, "Rendering detail…", false),
-            ZoomStage::Displayed { .. } => (None, "Detail unavailable", false),
+            ZoomStage::Displayed { update: ZoomUpdate::Loading, .. } => (None, Some("Rendering detail…"), false),
+            ZoomStage::Displayed { .. } => (None, None, false),
         };
         let pan = |i: usize, label| {
             let id = actions.pan[i].filter(|_| can_pan);
@@ -258,15 +259,30 @@ impl ZoomLayout {
             |(slot, name, action)| (*slot, name.as_str(), *action));
         let button = ui!(button(IRect::new(0, 0, slot.right-slot.left, slot.bottom-slot.top),
             None, name, action, retry.is_some()));
+        // A pan changes its caption twice. Keep those updates quiet, but expose a
+        // failed detail as a polite status without replacing Back, Fit or Retry
+        // just to switch between Android's distinct text and live-region kinds.
+        #[cfg(feature = "managed-document-editor")]
+        let caption = ui!(text(if ordinary_status.is_some() { self.status } else { EMPTY },
+            None, ordinary_status.unwrap_or("")));
+        #[cfg(not(feature = "managed-document-editor"))]
+        let caption = ui!(text(self.status, None, ordinary_status.unwrap_or(FAILURE)));
+        #[cfg(feature = "managed-document-editor")]
+        let failure = Node { bounds: IRect::new(0, 0, self.status.right - self.status.left,
+                self.status.bottom - self.status.top), background: None,
+            content: Content::AndroidPoliteStatus { text: if ordinary_status.is_none() { FAILURE } else { "" } } };
         let children = [
             ui!(button(self.back, None, "Back", back, true)),
             ui!(button(self.fit, None, "Fit page", actions.fit, true)),
-            ui!(text(self.status, None, status)),
+            caption,
             ui!(frame(self.clip, None, detail.as_slice())),
             Node { bounds: slot, background: None,
                 content: Content::PassThroughFrame { children: std::slice::from_ref(&button) } },
             Node { bounds: if retry.is_some() { EMPTY } else { self.root }, background: None,
                 content: Content::PassThroughFrame { children: &pans } },
+            #[cfg(feature = "managed-document-editor")]
+            Node { bounds: if ordinary_status.is_none() { self.status } else { EMPTY }, background: None,
+                content: Content::PassThroughFrame { children: std::slice::from_ref(&failure) } },
         ];
         submit(&ui!(frame(self.root, None, &children)))
     }
@@ -904,18 +920,22 @@ mod tests {
         let plan = layout.measure(source, ZoomPose::CENTER).unwrap();
         let actions = ZoomActions { fit: ActionId(1), pan: [None; 4] };
         let stale = ZoomLayout::new(IRect::new(0, 0, 1180, 1092), 2.0, 1.0).unwrap();
-        for (layout, stage, offered) in [
-            (layout, ZoomStage::Loading, false),
-            (layout, ZoomStage::Retry { page: u32::MAX, plan, action: ActionId(7), scales: (2.0, 1.0) }, true),
-            (stale, ZoomStage::Retry { page: 2, plan, action: ActionId(7), scales: (2.0, 1.0) }, false),
-            (layout, ZoomStage::Failed, false),
+        for (layout, stage, offered, expected) in [
+            (layout, ZoomStage::Loading, false, "Rendering detail…"),
+            (layout, ZoomStage::Retry { page: u32::MAX, plan, action: ActionId(7), scales: (2.0, 1.0) }, true, "Detail unavailable"),
+            (stale, ZoomStage::Retry { page: 2, plan, action: ActionId(7), scales: (2.0, 1.0) }, false, "Detail unavailable"),
+            (layout, ZoomStage::Failed, false, "Detail unavailable"),
         ] {
             layout.with_node(ActionId(9), actions, stage, |_, _: &u8| panic!("no detail pixels"), |root| {
                 let Content::Frame { children } = &root.content else { panic!("zoom root") };
-                let [back, fit, _, clip, slot, bank] = *children else { panic!("changed window shape") };
+                let [back, fit, _, clip, slot, bank, ..] = *children else { panic!("changed window shape") };
                 assert!(matches!(back.content, Content::Button { label: "Back", enabled: true, .. }));
                 assert!(matches!(fit.content, Content::Button { label: "Fit page", enabled: true, .. }));
                 assert!(matches!(clip.content, Content::Frame { children: [] }));
+                #[cfg(feature = "managed-document-editor")]
+                assert_zoom_status(children, layout.status, expected);
+                #[cfg(not(feature = "managed-document-editor"))]
+                assert!(matches!(children[2].content, Content::Text { text } if text == expected));
                 let Content::PassThroughFrame { children: [retry] } = slot.content else { panic!("retry slot") };
                 let Content::PassThroughFrame { children: pans } = bank.content else { panic!("pan bank") };
                 assert_eq!(pans.len(), 4);
@@ -945,6 +965,19 @@ mod tests {
         assert!(retry.right - retry.left >= layout.min_button.0 && retry.bottom - retry.top >= layout.min_button.1);
     }
 
+    #[cfg(feature = "managed-document-editor")]
+    fn assert_zoom_status(nodes: &[Node<'_>], bounds: IRect, status: &str) {
+        const EMPTY: IRect = IRect::new(0, 0, 0, 0);
+        let failed = status == "Detail unavailable";
+        let [_, _, ordinary, _, _, _, live] = nodes else { panic!("missing zoom live region") };
+        assert_eq!(ordinary.bounds, if failed { EMPTY } else { bounds });
+        assert!(matches!(ordinary.content, Content::Text { text } if text == if failed { "" } else { status }));
+        assert_eq!(live.bounds, if failed { bounds } else { EMPTY });
+        let Content::PassThroughFrame { children: [label] } = live.content else { panic!("live slot") };
+        assert_eq!(label.bounds, IRect::new(0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top));
+        assert!(matches!(label.content, Content::AndroidPoliteStatus { text } if text == if failed { status } else { "" }));
+    }
+
     #[test]
     fn stock_zoom_actions_remain_outside_clip_and_only_exact_idle_detail_mounts() {
         let layout = ZoomLayout::new(IRect::new(0, 0, 1144, 1092), 2.0, 1.0).unwrap();
@@ -972,6 +1005,9 @@ mod tests {
                 let Content::Frame { children: pixels } = &children[3].content else { panic!("clip"); };
                 assert_eq!(pixels.len(), usize::from(ready));
                 assert!(matches!(children[1].content, Content::Button { label: "Fit page", action: ActionId(1), enabled: true, .. }));
+                #[cfg(feature = "managed-document-editor")]
+                assert_zoom_status(children, layout.status, status);
+                #[cfg(not(feature = "managed-document-editor"))]
                 assert!(matches!(children[2].content, Content::Text { text } if text == status));
                 let Content::PassThroughFrame { children: pans } = children[5].content else { panic!("pan bank") };
                 for (node, name, id) in [(0, "Pan left", None), (1, "Pan right", None),

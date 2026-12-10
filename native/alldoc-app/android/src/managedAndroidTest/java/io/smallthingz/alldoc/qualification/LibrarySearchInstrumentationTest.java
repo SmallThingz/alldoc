@@ -793,9 +793,29 @@ public final class LibrarySearchInstrumentationTest {
             AccessibilityNodeInfo node = status.createAccessibilityNodeInfo();
             try {
                 assertTrue(node.isVisibleToUser());
+                assertEquals(View.ACCESSIBILITY_LIVE_REGION_NONE, node.getLiveRegion());
                 assertEquals("Page 1 · 2×", String.valueOf(node.getText()));
             } finally { node.recycle(); }
-            assertDormantPdfRetry((ViewGroup) status.getParent());
+            ViewGroup panel = (ViewGroup) status.getParent();
+            assertDormantPdfRetry(panel);
+            // The failure leaf is retained, but an ordinary pan must not expose it.
+            View failure = null;
+            for (int i = 0; i < panel.getChildCount(); i++) {
+                View child = panel.getChildAt(i);
+                if (!(child instanceof ViewGroup)) continue;
+                ViewGroup slot = (ViewGroup) child;
+                if (slot.getChildCount() != 1) continue;
+                View label = slot.getChildAt(0);
+                if (label.getAccessibilityLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_POLITE) continue;
+                assertNull("one zoom failure slot", failure);
+                failure = label;
+                assertEquals(View.INVISIBLE, slot.getVisibility());
+            }
+            assertNotNull("retained zoom failure status", failure);
+            assertFalse(failure.isShown());
+            assertFalse(panel.getFocusables(View.FOCUS_FORWARD).contains(failure));
+            AccessibilityNodeInfo hidden = failure.createAccessibilityNodeInfo();
+            try { assertFalse(hidden.isVisibleToUser()); } finally { hidden.recycle(); }
         });
     }
 

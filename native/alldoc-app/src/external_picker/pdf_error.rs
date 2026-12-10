@@ -163,11 +163,17 @@ impl<'a> ErrorLayout<'a> {
         let y = if used > 0 { used + gap } else { 0 };
         let detail = size.text_height(w, chars);
         let short = "PDF error";
+        let glyph = size.px(10.0 * size.font);
         let short_height = size.px(20.0 * size.font);
         let notice = if w > 0 && h >= y && h - y >= detail {
             Some((rect(0, y, w, detail), reason))
-        } else if w >= size.px(10.0 * size.font) * short.len() as i64 && h >= y && h - y >= short_height {
+        } else if w >= glyph * short.len() as i64 && h >= y && h - y >= short_height {
             Some((rect(0, y, w, short_height), short))
+        } else if back.is_none() && w >= 5 * glyph {
+            // No control can name the failure. Allow “PDF” and “error” on
+            // separate lines if the longer word and both lines fit.
+            let wrapped = 2 * size.px(24.0 * size.font);
+            (h >= wrapped).then(|| (rect(0, 0, w, wrapped), short))
         } else { None };
         // A long reason may already have collapsed to “PDF error”. Keep every
         // visible primary slot, but do not strand the reader if the pager fits below.
@@ -206,6 +212,24 @@ mod tests {
         }
         assert_eq!(size.page_corner(IRect::new(0, 0, w-1, h)), None);
         assert_eq!(size.page_corner(IRect::new(0, 0, w, h-1)), None);
+    }
+
+    #[test]
+    fn notice_only_wraps_between_words_without_clipping_or_hiding_detail() {
+        for (density, font) in [(1.0, 1.0), (1.5, 1.0), (2.0, 1.25)] {
+            let size = ErrorSizing::new(density, font, 2);
+            let width = (5 * size.px(10.0 * size.font)) as i32;
+            let height = (2 * size.px(24.0 * size.font)) as i32;
+            let layout = |w, h| ErrorLayout::new(IRect::new(7, 11, 7 + w, 11 + h),
+                size, REASON, true, [true; 2]);
+            let panel = layout(width, height);
+            assert_eq!(panel.notice, Some((IRect::new(7, 11, 7 + width, 11 + height), "PDF error")));
+            assert!(panel.back.is_none() && panel.retry.is_none() && panel.pager == [None; 2]);
+            assert!(layout(width - 1, height).notice.is_none());
+            assert!(layout(width, height - 1).notice.is_none());
+            let full_height = size.text_height(i64::from(width), REASON.len() as i64) as i32;
+            assert_eq!(layout(width, full_height).notice.map(|(_, text)| text), Some(REASON));
+        }
     }
 
     #[test]

@@ -913,6 +913,56 @@ public final class LibrarySearchInstrumentationTest {
         throw new AssertionError("expected a compact PDF error panel with Back and Retry");
     }
 
+    @Test public void narrowPdfFailureKeepsAReadablePoliteNoticeWithoutButtons() {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.resizableDividerPdfRow");
+        org.junit.Assume.assumeTrue("requires the prearranged resizable divider fixture", row != null);
+        assertFalse(row.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
+            int[] prior = new int[2], narrow = new int[2], bounds = new int[2];
+            whenVisible(window, Button.class, b -> "Retry page 1".contentEquals(b.getText()), retry -> {
+                ViewGroup panel = compactRecoveryPanel(retry);
+                Button back = find(panel, Button.class, b -> "Back".contentEquals(b.getText()));
+                assertNotNull(back);
+                double density = panel.getResources().getDisplayMetrics().density;
+                double font = Math.max(1.0, panel.getResources().getConfiguration().fontScale);
+                bounds[0] = 5 * (int) Math.ceil(10 * font * density);
+                bounds[1] = 2 * (int) Math.ceil(24 * font * density);
+                org.junit.Assume.assumeTrue("requires a notice narrower than Back", bounds[0] < back.getWidth());
+                View decor = panel.getRootView();
+                narrow[0] = decor.getWidth() - panel.getWidth() + bounds[0];
+                narrow[1] = decor.getHeight() - panel.getHeight() + bounds[1];
+            });
+            window.onActivity(a -> {
+                prior[0] = a.getWindow().getAttributes().width;
+                prior[1] = a.getWindow().getAttributes().height;
+            });
+            try {
+                window.onActivity(a -> a.getWindow().setLayout(narrow[0], narrow[1]));
+                whenVisible(window, android.widget.TextView.class, v -> "PDF error".contentEquals(v.getText())
+                        && v.getWidth() == bounds[0] && v.getHeight() == bounds[1] && v.getLayout() != null, status -> {
+                    Rect visible = new Rect();
+                    assertTrue(status.getLocalVisibleRect(visible));
+                    android.text.Layout text = status.getLayout();
+                    int lines = text.getLineCount();
+                    assertTrue(lines > 0 && lines <= 2);
+                    for (int line = 0; line < lines; line++) {
+                        assertEquals(0, text.getEllipsisCount(line));
+                        assertTrue(status.getTotalPaddingLeft() + text.getLineLeft(line) >= visible.left);
+                        assertTrue(status.getTotalPaddingLeft() + text.getLineRight(line) <= visible.right);
+                    }
+                    assertEquals(status.length(), text.getLineEnd(lines - 1));
+                    assertTrue(status.getTotalPaddingTop() + text.getLineBottom(lines - 1) <= visible.bottom);
+                    assertNull(find(status.getRootView(), Button.class, b ->
+                            ("Back".contentEquals(b.getText()) || "Retry page 1".contentEquals(b.getText()))
+                                    && b.getGlobalVisibleRect(new Rect())));
+                });
+                awaitServiceVisibleFailure(window, "PDF error");
+            } finally { window.onActivity(a -> a.getWindow().setLayout(prior[0], prior[1])); }
+        }
+    }
+
     @Test public void systemBackFromPdfErrorWorksWhenTheButtonNoLongerFits() {
         org.junit.Assume.assumeTrue("requires the system Back bridge", android.os.Build.VERSION.SDK_INT >= 33);
         String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.resizableDividerPdfRow");

@@ -280,6 +280,17 @@ class AppPublicationControls(unittest.TestCase):
         return app.build(self.repo, self.prepared, 'fixture', self.output,
                          ['external-document-picker'], {}, self.root / 'ndk-clang')
 
+    def test_app_link_uses_fresh_output_for_cargo_intermediates(self):
+        def compile_library(_command, env, _manifest, _features, target_dir):
+            self.assertEqual(target_dir, self.output / 'target')
+            self.assertEqual(Path(env['CARGO_TARGET_DIR']), target_dir)
+            self.assertEqual(Path(env['CARGO_BUILD_BUILD_DIR']), target_dir)
+            return self.artifact
+
+        with self.controlled(cargo_library={'side_effect': compile_library}):
+            app.build(self.repo, self.prepared, 'fixture', self.output, ['external-document-picker'],
+                      {'CARGO_BUILD_BUILD_DIR': str(self.root / 'ambient')}, self.root / 'ndk-clang')
+
     def test_editor_requires_source_projection_before_tools_or_output(self):
         manifest = self.prepared / app.APP / 'Cargo.toml'
         manifest.write_text(manifest.read_text() +

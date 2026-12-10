@@ -294,6 +294,7 @@ def build(repo, prepared, revision, output, requested, env, linker):
     env['RUSTFLAGS'] = FLAGS
     env['CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER'] = str(linker)
     env['CARGO_TARGET_DIR'] = str(output / 'target')
+    env['CARGO_BUILD_BUILD_DIR'] = env['CARGO_TARGET_DIR']
     configs = link_configuration(prepared, env)
     selected_tools = tools(env, linker)
     c_tools = descriptor_tools(env, linker, enabled)

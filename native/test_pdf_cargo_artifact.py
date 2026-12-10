@@ -138,6 +138,7 @@ class PdfCargoArtifact(unittest.TestCase):
             path.write_bytes(b'caller fixture only, not linked')
         scratch = self.root / "assigned volume"
         scratch.mkdir()
+        ambient_build = self.root / 'ambient intermediates'
         profiles = [
             (['host'], None, [], 'false', False),
             (['x86_64'], 'x86_64-linux-android', [], 'false', False),
@@ -150,7 +151,7 @@ class PdfCargoArtifact(unittest.TestCase):
             previous = Path.cwd()
             try:
                 os.chdir(self.root)
-                with patch.dict(os.environ, {'CARGO_NET_OFFLINE': net_offline}), patch.object(sys, 'argv', [str(script), *args]), \
+                with patch.dict(os.environ, {'CARGO_NET_OFFLINE': net_offline, 'CARGO_BUILD_BUILD_DIR': str(ambient_build)}), patch.object(sys, 'argv', [str(script), *args]), \
                      patch.object(prepare_pdf_source, 'prepared_pdf', prepared), \
                      patch.object(receipt, 'producer_configuration', return_value={}), \
                      patch.object(receipt, 'inputs', return_value={}), \
@@ -163,6 +164,8 @@ class PdfCargoArtifact(unittest.TestCase):
                     expected_work = scratch if '--work-dir' in args else self.root/'build/native/pdf'
                     self.assertEqual(Path(selected.call_args.kwargs['target_dir']), expected_work/'target')
                     argv, env, manifest = selected.call_args.args
+                    self.assertEqual(Path(env['CARGO_BUILD_BUILD_DIR']),
+                                     expected_work/'target' if '--work-dir' in args else ambient_build)
                     self.assertEqual(selected.call_args.kwargs, {
                         'target_dir': env['CARGO_TARGET_DIR'], 'target': target, 'features': features})
                     self.assertEqual(argv[argv.index('--bin')+1], 'allpdf')

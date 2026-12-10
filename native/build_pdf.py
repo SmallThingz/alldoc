@@ -35,6 +35,9 @@ with prepared_pdf(root, cache, offline=offline, work_dir=a.work_dir) as source:
  for abi in a.abis or ['arm64-v8a','x86_64']:
   env=os.environ.copy();env.pop('CARGO_ENCODED_RUSTFLAGS', None);env.pop('RUSTFLAGS', None)
   env['CARGO_TARGET_DIR']=str(target_dir)
+  if a.work_dir is not None:
+   # Cargo can place intermediate artifacts separately from final products.
+   env['CARGO_BUILD_BUILD_DIR']=str(target_dir)
   command=['cargo','build','--locked','--release','--bin','allpdf','--no-default-features',
            '--manifest-path',str(source/'Cargo.toml')]
   features=['cold-phase-trace'] if a.cold_phase_trace else []

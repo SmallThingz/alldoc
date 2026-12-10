@@ -318,7 +318,8 @@ worker against that receipt and the selected revision. It never builds a worker.
 If the PDF build owner has a separate disk-backed build volume, pass
 `--work-dir /absolute/path/to/pdf-work` to `native/build_pdf.py` from the
 checkout root. Use an existing dedicated directory outside the checkout or under its `build/`. The
-builder prepares temporary sources there and reuses its `target/` for Cargo.
+builder prepares temporary sources there and uses its `target/` for both final
+Cargo products and intermediate files, even if Cargo config specifies a separate build directory.
 Pinned archives still come from `build/native/pdf`, and neither the staged
 worker nor its receipt changes location. Omit the option for the original layout.
 

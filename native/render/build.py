@@ -688,7 +688,8 @@ def parse_args():
     parser.add_argument("--raster-diagnostics", action="store_true",
                         help="Build the opt-in worksheet input-capture diagnostic producer")
     parser.add_argument("--jobs", type=int, default=None)
-    parser.add_argument("--cargo-target-dir", type=Path, default=Path("build/native/merman-feasibility/target"))
+    parser.add_argument("--cargo-target-dir", type=Path,
+                        help="Place Cargo products and intermediate files here (default target: build/native/merman-feasibility/target)")
     parser.add_argument("--link-map-prefix", type=Path,
                         help="Optional retained map name prefix; existing maps are never overwritten")
     parser.add_argument("--link-map-format", choices=("raw", "gzip"), default="gzip",
@@ -753,8 +754,11 @@ def main(args, parser):
     cache.mkdir(parents=True, exist_ok=True)
     tools = Path(args.ndk).resolve() / "toolchains/llvm/prebuilt/linux-x86_64/bin"
     env = os.environ.copy()
-    target_dir = args.cargo_target_dir.resolve()
+    target_dir = (args.cargo_target_dir or Path("build/native/merman-feasibility/target")).resolve()
     env["CARGO_TARGET_DIR"] = str(target_dir)
+    if args.cargo_target_dir is not None:
+        # Cargo may otherwise put intermediates on a different filesystem.
+        env["CARGO_BUILD_BUILD_DIR"] = str(target_dir)
     if args.jobs is not None:
         env["CARGO_BUILD_JOBS"] = str(args.jobs)
     for key in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CRAFT_FONTS_DIR", "CRAFT_FONTS_REQUIRED", "CRAFT_HOST_TEST_NOTO_CJK", "CRAFT_I18N_DIR", "CRAFT_I18N_REQUIRED", "CRAFT_PROOF_EMBED"]:
@@ -871,7 +875,7 @@ def main(args, parser):
                         "cargo_lock_sha256": before[str(BASE / "core/Cargo.lock")],
                         "cargo_target_dir": str(target_dir),
                         "build_environment": {key: value for key, value in env.items()
-                                              if key in ("CARGO_TARGET_DIR", "CARGO_BUILD_JOBS", "CRAFT_I18N_DIR", "CRAFT_I18N_REQUIRED", "CRAFT_PROOF_EMBED")
+                                              if key in ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_JOBS", "CRAFT_I18N_DIR", "CRAFT_I18N_REQUIRED", "CRAFT_PROOF_EMBED")
                                               or (triple and key in ("CC_" + target_key, "CXX_" + target_key, "AR_" + target_key,
                                                                      "CARGO_TARGET_" + target_key.upper() + "_LINKER"))},
                         "diagram_provenance": diagram_provenance,

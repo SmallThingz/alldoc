@@ -19,6 +19,19 @@ B = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(B)
 
 
+# The opt-in experiment admits this historical profile, not the current shipping one.
+MIXED_BASELINE = """[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+
+[profile.release.package.merman-render]
+opt-level = 2
+"""
+
+
 class HostProfileTest(unittest.TestCase):
     def setUp(self):
         self.link = {k: {} for k in ('recipe', 'link_inputs', 'tools', 'configure_inputs',
@@ -72,7 +85,7 @@ class HostProfileTest(unittest.TestCase):
                 prepared = Path(directory)
                 manifest = prepared / 'native/render/core/Cargo.toml'
                 manifest.parent.mkdir(parents=True)
-                manifest.write_bytes((ROOT / 'native/render/core/Cargo.toml').read_bytes())
+                manifest.write_text(MIXED_BASELINE)
                 cache = prepared / 'build/native/dot-candidate'
                 cache.mkdir(parents=True)
                 target = cache / 'libfixture.la.real'; target.write_text('inert cache artifact')
@@ -118,7 +131,7 @@ class HostProfileTest(unittest.TestCase):
     def test_release_and_environment_overrides_are_not_silently_admitted(self):
         args = argparse.Namespace(host_vello_cpu_opt3=True, host=True, raster_diagnostics=False,
                                   prepare_only=False, read_link_map=None)
-        manifest = (ROOT / 'native/render/core/Cargo.toml').read_text()
+        manifest = MIXED_BASELINE
         with patch.object(Path, 'read_text', return_value=manifest):
             B.validate_host_profile(args, self.env)
             for env in ({**self.env, 'CARGO_PROFILE_RELEASE_LTO': 'fat'},
@@ -126,9 +139,10 @@ class HostProfileTest(unittest.TestCase):
                         {**self.env, 'CARGO_INCREMENTAL': '1'}):
                 with self.subTest(env=env), self.assertRaises(ValueError):
                     B.validate_host_profile(args, env)
-        with patch.object(Path, 'read_text', return_value=manifest.replace('opt-level = 2', 'opt-level = 3')):
-            with self.assertRaises(ValueError):
-                B.validate_host_profile(args, self.env)
+        for changed in (manifest.replace('opt-level = 2', 'opt-level = 3'), manifest + 'codegen-units = 8\n'):
+            with self.subTest(manifest=changed), patch.object(Path, 'read_text', return_value=changed):
+                with self.assertRaises(ValueError):
+                    B.validate_host_profile(args, self.env)
 
     def exercise_main(self, drift=False):
         with tempfile.TemporaryDirectory() as directory:
@@ -139,7 +153,7 @@ class HostProfileTest(unittest.TestCase):
             hook = root / 'external/scripts/workspace-storage.py'
             hook.parent.mkdir(); hook.write_text('# actual external hook\n')
             (root / 'native/render/core').mkdir(parents=True)
-            (root / 'native/render/core/Cargo.toml').write_bytes((ROOT / 'native/render/core/Cargo.toml').read_bytes())
+            (root / 'native/render/core/Cargo.toml').write_text(MIXED_BASELINE)
             (root / 'native/render/build.py').write_text('# preserved original source builder\n')
             (root / 'third_party').mkdir()
             authority = root / 'third_party/diagram-source-closure.json'; authority.write_text('{}')

@@ -39,7 +39,7 @@ class BuildDiagnosticTests(unittest.TestCase):
         for path in ("native/render/build.py", "native/render/core/Cargo.lock"):
             self.assertEqual(hashes[path], hashlib.sha256(Path(path).read_bytes()).hexdigest())
 
-    def exercise(self, enabled, change_source=False):
+    def exercise(self, enabled, change_source=False, *, explicit_target=True):
         (ROOT / ".tmp").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="diagnostic-builder-test-", dir=ROOT / ".tmp") as temporary:
             directory = Path(temporary)
@@ -54,12 +54,17 @@ class BuildDiagnosticTests(unittest.TestCase):
             dependency.write_text("{}")
             pin = directory / "merman-pin.json"
             pin.write_text("{}")
+            target = directory / ("assigned target" if explicit_target else "build/native/merman-feasibility/target")
+            ambient = str(directory / "ambient build")
+            expected_build_dir = str(target) if explicit_target else ambient
             calls = []
 
             def inert_compiler(command, **kwargs):
                 calls.append(list(command))
                 if command[:3] == ["cargo", "rustc", "--locked"]:
-                    output = directory / "build/native/render/target/release/render"
+                    self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], str(target))
+                    self.assertEqual(kwargs["env"]["CARGO_BUILD_BUILD_DIR"], expected_build_dir)
+                    output = target / "release/render"
                     output.parent.mkdir(parents=True)
                     output.write_bytes(b"inert renderer test fixture")
                     self.assertTrue(command[-1].startswith("link-arg=-Wl,-Map,"))
@@ -70,7 +75,11 @@ class BuildDiagnosticTests(unittest.TestCase):
                     self.fail(f"Unexpected subprocess request: {command!r}")
 
             source_reads = [identity, {**identity, "native/render/build.py": "changed"}] if change_source else [identity, identity]
-            argv = ["build.py", "--host", "--cargo-target-dir", "build/native/render/target"] + (["--raster-diagnostics"] if enabled else [])
+            argv = ["build.py", "--host"]
+            if explicit_target:
+                argv.extend(["--cargo-target-dir", target.name])
+            if enabled:
+                argv.append("--raster-diagnostics")
             saved = Path.cwd()
             try:
                 os.chdir(directory)
@@ -83,7 +92,7 @@ class BuildDiagnosticTests(unittest.TestCase):
                      patch.object(BUILDER, "DIAGRAM_RECORDS", {}), patch.object(BUILDER, "MERMAN_SOURCE_PIN", pin), \
                      patch.object(BUILDER, "source_hashes", side_effect=source_reads), \
                      patch.object(BUILDER.subprocess, "run", side_effect=inert_compiler), \
-                     patch("sys.argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                     patch.dict(os.environ, {"CARGO_BUILD_BUILD_DIR": ambient}), patch("sys.argv", argv), contextlib.redirect_stdout(io.StringIO()):
                     if change_source:
                         with self.assertRaisesRegex(RuntimeError, "sources changed"):
                             BUILDER.main(*BUILDER.parse_args())
@@ -95,6 +104,7 @@ class BuildDiagnosticTests(unittest.TestCase):
                         self.assertEqual(receipt["producer"], "raster-diagnostics" if enabled else "normal")
                         self.assertEqual(receipt["requested_features"], ["raster-diagnostics"] if enabled else [])
                         self.assertEqual(receipt["cargo_argv"], calls[0])
+                        self.assertEqual(receipt["build_environment"]["CARGO_BUILD_BUILD_DIR"], expected_build_dir)
                         self.assertEqual("--features" in calls[0], enabled)
                         self.assertEqual(receipt["builder_sha256"], identity["native/render/build.py"])
                         self.assertEqual(receipt["cargo_lock_sha256"], identity["native/render/core/Cargo.lock"])
@@ -107,6 +117,9 @@ class BuildDiagnosticTests(unittest.TestCase):
 
     def test_default_build_receipt_matches_normal_invocation(self):
         self.exercise(False)
+
+    def test_implicit_target_keeps_the_configured_intermediate_directory(self):
+        self.exercise(False, explicit_target=False)
 
     def test_explicit_feature_receipt_matches_executed_invocation(self):
         self.exercise(True)

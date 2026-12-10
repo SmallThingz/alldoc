@@ -586,32 +586,33 @@ impl<I> PdfPage<I> {
         let next_enabled = self.destination(next_id).is_some();
         let layout = ErrorLayout::new(bounds, size, status, retry.is_some(), [previous_enabled, next_enabled]);
         let button = |slot: IRect, label, action, enabled| ui!(button(slot, None, label, action, enabled));
-        let retry = retry.zip(layout.retry);
+        const EMPTY: IRect = IRect::new(0, 0, 0, 0);
+        let local = |r: IRect| IRect::new(0, 0, r.right - r.left, r.bottom - r.top);
+        let slot = |r, children| Node { bounds: r, background: None, content: Content::PassThroughFrame { children } };
+        // Hiding Retry must not replace a still-focused Back. Keep the native child
+        // in a collapsed pass-through slot with no enabled action until it fits again.
+        let retry_bounds = layout.retry.unwrap_or(EMPTY);
+        let retry_visible = layout.retry.is_some();
         #[cfg(feature = "managed-document-editor")]
         let (description, back_presentation, retry_presentation);
         #[cfg(feature = "managed-document-editor")]
         let (back, again) = {
             use native_ui::dsl::ControlPresentation;
-            // If the notice is absent or only says "PDF error", expose the full
-            // reason on one existing action. Keep both captions and action IDs.
-            let retry_label = retry.map(|((_, label), _)| label);
+            let retry_label = retry.filter(|_| retry_visible).map(|(_, label)| label);
             description = (layout.notice.map(|(_, text)| text) != Some(status) && layout.back.is_some())
                 .then(|| format!("{}. {status}", retry_label.unwrap_or("Back")));
-            let named = |caption, name, id| ControlPresentation::named_button(caption, name, id, true)
+            let named = |caption, name, id, enabled| ControlPresentation::named_button(caption, name, id, enabled)
                 .expect("app-owned recovery caption and reason");
-            let back_name = description.as_deref().filter(|_| retry.is_none()).unwrap_or("Back");
-            back_presentation = named("Back", back_name, self.home);
-            retry_presentation = retry.map(|((id, caption), _)|
-                named(caption, description.as_deref().unwrap_or(caption), id));
+            let back_name = description.as_deref().filter(|_| !retry_visible).unwrap_or("Back");
+            back_presentation = named("Back", back_name, self.home, true);
+            retry_presentation = retry.map(|(id, caption)|
+                named(caption, description.as_deref().filter(|_| retry_visible).unwrap_or(caption), id, retry_visible));
             (layout.back.map(|r| Node::presented(r, None, &back_presentation)),
-             layout.retry.zip(retry_presentation.as_ref()).map(|(r, p)| Node::presented(r, None, p)))
+             retry_presentation.as_ref().map(|p| Node::presented(local(retry_bounds), None, p)))
         };
         #[cfg(not(feature = "managed-document-editor"))]
         let (back, again) = (layout.back.map(|r| button(r, "Back", self.home, true)),
-            retry.map(|((id, caption), r)| button(r, caption, id, true)));
-        const EMPTY: IRect = IRect::new(0, 0, 0, 0);
-        let local = |r: IRect| IRect::new(0, 0, r.right - r.left, r.bottom - r.top);
-        let slot = |r, children| Node { bounds: r, background: None, content: Content::PassThroughFrame { children } };
+            retry.map(|(id, label)| button(local(retry_bounds), label, id, retry_visible)));
         // The notice can move above, between or below the controls, or disappear.
         // Keep its native child position. Reordering it replaces even a focused
         // Retry that still fits. An empty pass-through hides the text from Android.
@@ -623,7 +624,8 @@ impl<I> PdfPage<I> {
             content: Content::AndroidPoliteStatus { text: label } };
         #[cfg(not(feature = "managed-document-editor"))]
         let text = ui!(text(local(notice), None, label));
-        let primary = [back, Some(slot(notice, std::slice::from_ref(&text))), again];
+        let primary = [back, Some(slot(notice, std::slice::from_ref(&text))),
+            again.as_ref().map(|b| slot(retry_bounds, std::slice::from_ref(b)))];
         let [previous, next] = layout.pager.map(|r| r.unwrap_or(EMPTY));
         let pager_button = |r, name, id, enabled| {
             button(local(r), name, if enabled { id } else { ActionId(0) }, enabled)
@@ -1524,7 +1526,15 @@ mod tests {
                     "the notice must remain a polite status even when its slot is hidden");
                 assert_eq!(children.iter().find_map(visible_notice).map(|(_, text)| text), notice);
                 let mut captions = Vec::new();
-                for node in children {
+                let Content::PassThroughFrame { children: [again] } = children[2].content
+                    else { panic!("Retry slot must not disappear while Back is still visible"); };
+                let retry_visible = w != 64;
+                if !retry_visible {
+                    assert_eq!(children[2].bounds, IRect::new(0, 0, 0, 0));
+                    assert_eq!(again.content.button_action(), Some((retry, false)));
+                    assert_eq!(again.content.button_name(), Some("Retry page 1"));
+                }
+                for node in [Some(&children[0]), retry_visible.then_some(again)].into_iter().flatten() {
                     if let Some(caption) = node.content.button_caption() {
                         assert_eq!(node.content.button_action(), Some((if caption == "Back" { page.home } else { retry }, true)));
                         if Some(caption) == detail_owner {

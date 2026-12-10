@@ -903,6 +903,16 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    // Recovery controls may have their own collapsible slot. Use their common
+    // panel rather than assuming Retry is an immediate sibling of Back.
+    private static ViewGroup compactRecoveryPanel(Button retry) {
+        for (android.view.ViewParent parent = retry.getParent(); parent instanceof ViewGroup; parent = parent.getParent()) {
+            ViewGroup group = (ViewGroup) parent;
+            if (find(group, Button.class, b -> "Back".contentEquals(b.getText())) != null) return group;
+        }
+        throw new AssertionError("expected a compact PDF error panel with Back and Retry");
+    }
+
     @Test public void systemBackFromPdfErrorWorksWhenTheButtonNoLongerFits() {
         org.junit.Assume.assumeTrue("requires the system Back bridge", android.os.Build.VERSION.SDK_INT >= 33);
         String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.resizableDividerPdfRow");
@@ -911,12 +921,17 @@ public final class LibrarySearchInstrumentationTest {
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", tab -> assertTrue(tab.performClick()));
             documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
-            int[] prior = new int[2], tiny = new int[2];
+            int[] prior = new int[2], backOnly = new int[2], tiny = new int[2];
+            AtomicReference<Button> originalBack = new AtomicReference<>(), originalRetry = new AtomicReference<>();
             whenVisible(window, Button.class, b -> "Retry page 1".contentEquals(b.getText()), retry -> {
-                ViewGroup panel = (ViewGroup) retry.getParent();
+                ViewGroup panel = compactRecoveryPanel(retry);
                 Button back = find(panel, Button.class, b -> "Back".contentEquals(b.getText()));
                 assertNotNull(back);
+                originalBack.set(back);
+                originalRetry.set(retry);
                 View decor = panel.getRootView();
+                backOnly[0] = decor.getWidth() - panel.getWidth() + back.getWidth();
+                backOnly[1] = decor.getHeight() - panel.getHeight() + back.getHeight();
                 tiny[0] = decor.getWidth() - panel.getWidth() + retry.getWidth();
                 tiny[1] = decor.getHeight() - panel.getHeight() + back.getHeight() - 1;
             });
@@ -926,6 +941,22 @@ public final class LibrarySearchInstrumentationTest {
                 prior[1] = a.getWindow().getAttributes().height;
             });
             try {
+                window.onActivity(a -> a.getWindow().setLayout(backOnly[0], backOnly[1]));
+                whenVisible(window, Button.class, b -> "Back".contentEquals(b.getText()) && !originalRetry.get().isShown(), back -> {
+                    assertSame("hiding Retry replaced Back", originalBack.get(), back);
+                    assertSame(back, back.getRootView().findFocus());
+                    assertPdfActionName(back, "Back", "Back. Could not load page 1: Invalid PDF page.");
+                    Button hidden = originalRetry.get();
+                    assertTrue(hidden.isAttachedToWindow());
+                    assertFalse(hidden.isEnabled());
+                    AccessibilityNodeInfo node = hidden.createAccessibilityNodeInfo();
+                    try { assertFalse(node.isVisibleToUser()); } finally { node.recycle(); }
+                });
+                window.onActivity(a -> a.getWindow().setLayout(prior[0], prior[1]));
+                whenVisible(window, Button.class, b -> "Retry page 1".contentEquals(b.getText()) && b.isEnabled(), retry -> {
+                    assertSame(originalRetry.get(), retry);
+                    assertSame("restoring Retry moved keyboard focus", originalBack.get(), retry.getRootView().findFocus());
+                });
                 window.onActivity(a -> a.getWindow().setLayout(tiny[0], tiny[1]));
                 whenVisible(window, android.widget.TextView.class, v -> "PDF error".contentEquals(v.getText())
                         && v.getGlobalVisibleRect(new Rect())
@@ -958,7 +989,7 @@ public final class LibrarySearchInstrumentationTest {
                 assertNotNull(retry);
                 assertSame(retry, root.findFocus());
                 focused.set(retry);
-                ViewGroup panel = (ViewGroup) retry.getParent();
+                ViewGroup panel = compactRecoveryPanel(retry);
                 Button back = find(panel, Button.class, b -> "Back".contentEquals(b.getText()));
                 assertNotNull("requires the narrow compact error fixture", back);
                 assertPdfActionName(retry, label, label);
@@ -990,11 +1021,13 @@ public final class LibrarySearchInstrumentationTest {
                     assertEquals(View.ACCESSIBILITY_LIVE_REGION_NONE, retry.getAccessibilityLiveRegion());
                     AccessibilityNodeInfo node = hidden.createAccessibilityNodeInfo();
                     try { assertFalse(node.isVisibleToUser()); } finally { node.recycle(); }
-                    ViewGroup panel = (ViewGroup) retry.getParent();
+                    ViewGroup panel = compactRecoveryPanel(retry);
                     assertNull(find(panel, android.widget.TextView.class, v -> reason.contentEquals(v.getText())));
                     Button back = find(panel, Button.class, b -> "Back".contentEquals(b.getText()));
                     assertNotNull(back);
-                    assertEquals(back.getTop(), retry.getTop());
+                    Rect backRect = new Rect(), retryRect = new Rect();
+                    assertTrue(back.getGlobalVisibleRect(backRect) && retry.getGlobalVisibleRect(retryRect));
+                    assertEquals(backRect.top, retryRect.top);
                     assertPdfActionName(back, "Back", "Back");
                 });
             } finally { window.onActivity(a -> a.getWindow().setLayout(prior[0], prior[1])); }
@@ -1013,7 +1046,7 @@ public final class LibrarySearchInstrumentationTest {
                     assertSame(focused.get(), b);
                     assertSame(b, b.getRootView().findFocus());
                     assertPdfActionName(b, label, label + ". " + reason);
-                    ViewGroup panel = (ViewGroup) b.getParent();
+                    ViewGroup panel = compactRecoveryPanel(b);
                     assertNotNull(find(panel, android.widget.TextView.class, v -> "PDF error".contentEquals(v.getText())));
                     Button next = find(panel, Button.class, v -> "Next".contentEquals(v.getText()));
                     assertNotNull("short notice leaves room for Next", next);
@@ -1062,7 +1095,7 @@ public final class LibrarySearchInstrumentationTest {
                 assertNotNull(b);
                 assertSame(b, content.findFocus());
                 retry.set(b);
-                ViewGroup panel = (ViewGroup) b.getParent();
+                ViewGroup panel = compactRecoveryPanel(b);
                 Button n = find(panel, Button.class, v -> "Next".contentEquals(v.getText()));
                 assertNotNull("requires the compact error screen with Next initially visible", n);
                 assertTrue(n.isEnabled());
@@ -1121,7 +1154,7 @@ public final class LibrarySearchInstrumentationTest {
                             Button again = find(reason.getRootView(), Button.class, v -> label.contentEquals(v.getText()));
                             assertNotNull(again);
                             assertPdfActionName(again, label, label);
-                            assertNull("compact page 1 failure still displays page 2", find((View) again.getParent(),
+                            assertNull("compact page 1 failure still displays page 2", find(compactRecoveryPanel(again),
                                     ImageView.class, v -> v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable));
                         });
                 activateReaderButtonFromKeyboard(window, "Next");
